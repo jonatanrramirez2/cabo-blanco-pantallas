@@ -1,5 +1,5 @@
 // Guarda todo para que siga andando sin internet
-var V='cb-v1',FILES=['./','index.html','media/humo.mp4','media/highvoltage.ttf','media/keepcalm.ttf'];
+var V='cb-v12',FILES=['./','index.html','media/humo.mp4','media/logo.webp','media/img/burger-hp.webp','media/img/burger-smoked.webp','media/img/burger-crispy.webp','media/img/burger-cheese.webp','media/img/burger-royale.webp','media/img/papas-solo.webp','media/img/pincelada.webp','media/img/papel.webp','media/img/papas-foco.webp','media/img/pinta.webp','media/img/sticker-artesanal.webp','media/highvoltage.ttf','media/keepcalm.ttf'];
 self.addEventListener('install',function(e){e.waitUntil(caches.open(V).then(function(c){return c.addAll(FILES)}));self.skipWaiting()});
 self.addEventListener('activate',function(e){e.waitUntil(caches.keys().then(function(k){return Promise.all(k.filter(function(x){return x!==V}).map(function(x){return caches.delete(x)}))}));self.clients.claim()});
 self.addEventListener('fetch',function(e){
