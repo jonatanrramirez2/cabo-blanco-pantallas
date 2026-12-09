@@ -1,0 +1,1360 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=1180"><title>Panel de pantallas</title>
+<style>html,body{margin:0;background:#1E1B18}#app{min-height:100vh}</style>
+</head><body><div id="app"></div>
+<script>/* Mini-runtime para plantillas estilo DC: {{huecos}}, <sc-if>, <sc-for>, eventos y actualización por diferencias. */
+(function () {
+  class DCLogic {
+    constructor(props) { this.props = props || {}; this.state = {}; this.__sched = null; }
+    setState(o) {
+      var n = typeof o === 'function' ? o(this.state, this.props) : o;
+      Object.assign(this.state, n);
+      if (this.afterState) this.afterState(n);
+      if (this.__sched) this.__sched();
+    }
+    forceUpdate() { if (this.__sched) this.__sched(); }
+  }
+  window.DCLogic = DCLogic;
+
+  var HOLE = /\{\{\s*([^}]*?)\s*\}\}/g;
+  var ONE = /^\{\{\s*([^}]*?)\s*\}\}$/;
+
+  function lookup(path, scope) {
+    if (path === 'true') return true;
+    if (path === 'false') return false;
+    if (path === 'null' || path === 'undefined') return null;
+    if (/^-?\d+(\.\d+)?$/.test(path)) return parseFloat(path);
+    var parts = path.split('.'), v = scope;
+    for (var i = 0; i < parts.length; i++) {
+      if (v == null) return undefined;
+      v = v[parts[i]];
+    }
+    return v;
+  }
+  function interp(str, scope) {
+    return str.replace(HOLE, function (_, p) { var v = lookup(p, scope); return v == null ? '' : String(v); });
+  }
+  function evtName(attr, el) {
+    var n = attr.slice(2).toLowerCase();
+    if (n === 'change') {
+      var t = (el.getAttribute('type') || '').toLowerCase();
+      return (el.tagName === 'INPUT' && t === 'range') ? 'input' : 'change';
+    }
+    return n;
+  }
+  function setHandler(el, type, fn) {
+    if (!el.__h) el.__h = {};
+    if (!el.__h.__bound) el.__h.__bound = {};
+    if (!el.__h.__bound[type]) {
+      el.__h.__bound[type] = true;
+      el.addEventListener(type, function (e) { var f = el.__h[type]; if (f) f(e); });
+    }
+    el.__h[type] = fn;
+  }
+
+  function build(node, scope, out) {
+    if (node.nodeType === 3) { out.push(document.createTextNode(interp(node.data, scope))); return; }
+    if (node.nodeType !== 1) return;
+    var tag = node.tagName.toLowerCase();
+    if (tag === 'helmet') return;
+    if (tag === 'sc-if') {
+      var m = ONE.exec(node.getAttribute('value') || '');
+      var ok = m ? lookup(m[1], scope) : false;
+      if (ok) for (var c = node.firstChild; c; c = c.nextSibling) build(c, scope, out);
+      return;
+    }
+    if (tag === 'sc-for') {
+      var lm = ONE.exec(node.getAttribute('list') || '');
+      var list = (lm ? lookup(lm[1], scope) : null) || [];
+      var as = node.getAttribute('as') || 'item';
+      for (var i = 0; i < list.length; i++) {
+        var sc = Object.create(scope); sc[as] = list[i]; sc.$index = i;
+        for (var c2 = node.firstChild; c2; c2 = c2.nextSibling) build(c2, sc, out);
+      }
+      return;
+    }
+    var el = node.namespaceURI && node.namespaceURI !== 'http://www.w3.org/1999/xhtml'
+      ? document.createElementNS(node.namespaceURI, node.localName) : document.createElement(node.localName);
+    var valueProp;
+    for (var a = 0; a < node.attributes.length; a++) {
+      var name = node.attributes[a].name, raw = node.attributes[a].value;
+      if (name.indexOf('hint-') === 0) continue;
+      var one = ONE.exec(raw);
+      if (/^on[a-z]+$/i.test(name) && one) {
+        var fn = lookup(one[1], scope);
+        if (typeof fn === 'function') setHandler(el, evtName(name, node), fn);
+        continue;
+      }
+      var val = one ? lookup(one[1], scope) : (raw.indexOf('{{') >= 0 ? interp(raw, scope) : raw);
+      if (name === 'value' && /^(input|textarea|select)$/.test(tag)) { valueProp = val == null ? '' : String(val); continue; }
+      if (typeof val === 'function' || val === undefined || val === null) continue;
+      if (val === false) { if (/^(aria-|data-)/.test(name)) el.setAttribute(name, 'false'); continue; }
+      if (val === true) { el.setAttribute(name, /^(aria-|data-)/.test(name) ? 'true' : ''); continue; }
+      el.setAttribute(name, String(val));
+    }
+    for (var k = node.firstChild; k; k = k.nextSibling) {
+      var kids = []; build(k, scope, kids);
+      for (var j = 0; j < kids.length; j++) el.appendChild(kids[j]);
+    }
+    if (valueProp !== undefined) { el.value = valueProp; el.__val = valueProp; }
+    if (tag === 'video') { el.muted = true; el.setAttribute('muted', ''); }
+    out.push(el);
+  }
+
+  function patchAttrs(o, n) {
+    var i, name;
+    for (i = o.attributes.length - 1; i >= 0; i--) {
+      name = o.attributes[i].name;
+      if (!n.hasAttribute(name)) o.removeAttribute(name);
+    }
+    for (i = 0; i < n.attributes.length; i++) {
+      name = n.attributes[i].name;
+      var v = n.attributes[i].value;
+      if (o.getAttribute(name) !== v) o.setAttribute(name, v);
+    }
+    if (n.__val !== undefined && o.value !== n.__val) {
+      if (document.activeElement !== o || o.type === 'range' || o.__val !== n.__val) o.value = n.__val;
+    }
+    o.__val = n.__val;
+    var types = n.__h ? Object.keys(n.__h) : [], t;
+    if (!o.__h) o.__h = {};
+    for (t in o.__h) if (t !== '__bound' && types.indexOf(t) < 0) o.__h[t] = null;
+    types.forEach(function (ty) { if (ty !== '__bound') setHandler(o, ty, n.__h[ty]); });
+  }
+
+  function morph(oldN, newN) {
+    var oc = Array.prototype.slice.call(oldN.childNodes), nc = Array.prototype.slice.call(newN.childNodes), i;
+    for (i = 0; i < nc.length; i++) {
+      var n = nc[i], o = oc[i];
+      if (!o) { oldN.appendChild(n); continue; }
+      if (o.nodeType !== n.nodeType || (o.nodeType === 1 && (o.tagName !== n.tagName || o.namespaceURI !== n.namespaceURI))) { oldN.replaceChild(n, o); continue; }
+      if (n.nodeType === 3) { if (o.data !== n.data) o.data = n.data; continue; }
+      if (n.nodeType === 1) { patchAttrs(o, n); if (o.tagName !== 'TEXTAREA') morph(o, n); }
+    }
+    for (var j = oc.length - 1; j >= nc.length; j--) oldN.removeChild(oc[j]);
+  }
+
+  window.DCLite = {
+    mount: function (root, Cls, tplHTML, helmetHTML) {
+      var t = document.createElement('template'); t.innerHTML = tplHTML;
+      if (helmetHTML) { var h = document.createElement('template'); h.innerHTML = helmetHTML; document.head.appendChild(h.content); }
+      var inst = new Cls({}), pending = false;
+      function render() {
+        pending = false;
+        var vals = inst.renderVals(), kids = [];
+        for (var c = t.content.firstChild; c; c = c.nextSibling) build(c, vals, kids);
+        var next = document.createElement('div');
+        kids.forEach(function (k) { next.appendChild(k); });
+        morph(root, next);
+      }
+      inst.__sched = function () { if (!pending) { pending = true; requestAnimationFrame(render); } };
+      render();
+      if (inst.componentDidMount) inst.componentDidMount();
+      return inst;
+    }
+  };
+})();
+</script>
+<script>/* Guardado y publicación en GitHub (repo de las pantallas). La clave vive solo en este navegador. */
+(function () {
+  var OWNER = 'jonatanrramirez2', REPO = 'cabo-blanco-pantallas', BRANCH = 'main';
+  var TK = 'cb_gh_token', DK = 'cb_draft_v1';
+  function ls(fn) { try { return fn(); } catch (e) { return null; } }
+  function token() { return ls(function () { return localStorage.getItem(TK) || ''; }) || ''; }
+  function toB64(str) { return btoa(unescape(encodeURIComponent(str))); }
+  function fromB64(b) { return decodeURIComponent(escape(atob(b.replace(/\s/g, '')))); }
+
+  async function api(path, opts) {
+    opts = opts || {};
+    var r = await fetch('https://api.github.com/repos/' + OWNER + '/' + REPO + path, {
+      method: opts.method || 'GET',
+      headers: { 'Authorization': 'Bearer ' + token(), 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'Content-Type': 'application/json' },
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      cache: 'no-store'
+    });
+    if (r.status === 404 && opts.allow404) return null;
+    if (!r.ok) {
+      var msg = '';
+      try { msg = (await r.json()).message || ''; } catch (e) {}
+      var err = new Error(r.status === 401 ? 'La clave no es válida o venció' : r.status === 403 ? 'La clave no tiene permiso para escribir en el repo (' + msg + ')' : 'GitHub respondió ' + r.status + ' ' + msg);
+      err.status = r.status; throw err;
+    }
+    return r.json();
+  }
+  async function getFile(path) {
+    return api('/contents/' + path + '?ref=' + BRANCH + '&t=' + Date.now(), { allow404: true });
+  }
+  async function putB64(path, b64, message) {
+    for (var tries = 0; tries < 2; tries++) {
+      var cur = await getFile(path);
+      try {
+        var res = await api('/contents/' + path, { method: 'PUT', body: { message: message, content: b64, branch: BRANCH, sha: cur ? cur.sha : undefined } });
+        return res.content;
+      } catch (e) { if (e.status !== 409 || tries) throw e; }
+    }
+  }
+
+  window.CBStore = {
+    token: token,
+    setToken: function (t) { ls(function () { localStorage.setItem(TK, (t || '').trim()); }); },
+    clearToken: function () { ls(function () { localStorage.removeItem(TK); }); },
+    getJSON: async function (path) {
+      var f = await getFile(path);
+      if (!f) return null;
+      var text;
+      if (f.content) text = fromB64(f.content);
+      else { var b = await api('/git/blobs/' + f.sha); text = fromB64(b.content); }
+      return { sha: f.sha, json: JSON.parse(text) };
+    },
+    putJSON: function (path, obj, message) { return putB64(path, toB64(JSON.stringify(obj)), message); },
+    putBinary: putB64,
+    saveDraft: function (d) { ls(function () { localStorage.setItem(DK, JSON.stringify(d)); }); },
+    loadDraft: function () { return ls(function () { var s = localStorage.getItem(DK); return s ? JSON.parse(s) : null; }); },
+    clearDraft: function () { ls(function () { localStorage.removeItem(DK); }); },
+    imageToWebp: async function (file, maxSide) {
+      var bmp = await createImageBitmap(file);
+      var sc = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+      var w = Math.max(1, Math.round(bmp.width * sc)), h = Math.max(1, Math.round(bmp.height * sc));
+      var cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+      cv.getContext('2d').drawImage(bmp, 0, 0, w, h);
+      var url = cv.toDataURL('image/webp', 0.88);
+      if (url.indexOf('data:image/webp') !== 0) url = cv.toDataURL('image/png');
+      return { dataUrl: url, b64: url.split(',')[1], ext: url.indexOf('webp') > 0 ? 'webp' : 'png', w: w, h: h };
+    },
+    fileToB64: function (file) {
+      return new Promise(function (res, rej) {
+        var fr = new FileReader();
+        fr.onload = function () { res(String(fr.result).split(',')[1]); };
+        fr.onerror = function () { rej(new Error('No pude leer el archivo')); };
+        fr.readAsDataURL(file);
+      });
+    }
+  };
+})();
+</script>
+<script>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this._drag = null;
+    this._n = 0;
+
+    this.AP = {
+      none:  { preset: 'none',  label: 'Ninguna',    ax: 0,    ay: 0,   as: 1,   ar: 0,    ao: 1, dur: 0.6, ease: 'out',    nm: '' },
+      slam:  { preset: 'slam',  label: 'Golpe',      ax: 0,    ay: 0,   as: 2.2, ar: 0,    ao: 0, dur: 0.55, ease: 'snap',   nm: 'cbIn' },
+      rise:  { preset: 'rise',  label: 'Subir',      ax: 0,    ay: 56,  as: 1,   ar: 0,    ao: 0, dur: 0.6, ease: 'out',    nm: 'cbIn' },
+      fall:  { preset: 'fall',  label: 'Bajar',      ax: 0,    ay: -56, as: 1,   ar: 0,    ao: 0, dur: 0.6, ease: 'out',    nm: 'cbIn' },
+      left:  { preset: 'left',  label: 'Izquierda',  ax: -600, ay: 0,   as: 1,   ar: 0,    ao: 1, dur: 0.7, ease: 'snap',   nm: 'cbIn' },
+      peek:  { preset: 'peek',  label: 'Asomar',     ax: -120, ay: 170, as: 1,   ar: 0,    ao: 0, dur: 1.1, ease: 'quint',  nm: 'cbIn' },
+      right: { preset: 'right', label: 'Derecha',    ax: 600,  ay: 0,   as: 1,   ar: 0,    ao: 1, dur: 0.7, ease: 'snap',   nm: 'cbIn' },
+      zoom:  { preset: 'zoom',  label: 'Zoom',       ax: 0,    ay: 0,   as: 0.2, ar: 0,    ao: 0, dur: 0.6, ease: 'bounce', nm: 'cbIn' },
+      spin:  { preset: 'spin',  label: 'Giro',       ax: 0,    ay: 0,   as: 0.3, ar: -120, ao: 0, dur: 0.7, ease: 'snap',   nm: 'cbIn' },
+      fade:  { preset: 'fade',  label: 'Fundido',    ax: 0,    ay: 0,   as: 1,   ar: 0,    ao: 0, dur: 0.8, ease: 'inout',  nm: 'cbIn' },
+      wipe:  { preset: 'wipe',  label: 'Revelar',    ax: 0,    ay: 0,   as: 1,   ar: 0,    ao: 1, dur: 0.9, ease: 'out',    nm: 'cbWipe' },
+      posScaleExpo:  { preset: 'posScaleExpo',  label: 'Pos+escala expo',  ax: 0, ay: 90,  as: 0.6, ar: 0,   ao: 0, dur: 0.8, ease: 'expo',    nm: 'cbIn' },
+      scaleExpo:     { preset: 'scaleExpo',     label: 'Escala expo',      ax: 0, ay: 0,   as: 0.3, ar: 0,   ao: 0, dur: 0.7, ease: 'expo',    nm: 'cbIn' },
+      scaleRotExpo:  { preset: 'scaleRotExpo',  label: 'Escala+giro',      ax: 0, ay: 0,   as: 0.3, ar: -45, ao: 0, dur: 0.8, ease: 'expo',    nm: 'cbIn' },
+      scaleRotBounce:{ preset: 'scaleRotBounce',label: 'Giro con rebote',  ax: 0, ay: 0,   as: 0,   ar: -46, ao: 1, dur: 0.3, ease: 'linear', nm: 'cbPop' },
+      posBounce:     { preset: 'posBounce',     label: 'Pos. con rebote',  ax: 0, ay: 140, as: 1,   ar: 0,   ao: 0, dur: 0.7, ease: 'bounceS', nm: 'cbIn' },
+      slideBounce:   { preset: 'slideBounce',   label: 'Izquierda con rebote', ax: 0, ay: 0, as: 1, ar: 0, ao: 1, dur: 0.53, ease: 'linear', nm: 'cbSlide' },
+      zoomBounce:    { preset: 'zoomBounce',    label: 'Zoom con rebote', ax: 0, ay: 0, as: 1, ar: 0, ao: 1, dur: 0.73, ease: 'linear', nm: 'cbZoom' },
+      curtain:       { preset: 'curtain',       label: 'Cortina (letra)', ax: 0, ay: 0, as: 1, ar: 0, ao: 1, dur: 1.1, ease: 'linear', nm: 'cbCurtain' },
+      curtainBg:     { preset: 'curtainBg',     label: 'Cortina (fondo)', ax: 0, ay: 0, as: 1, ar: 0, ao: 1, dur: 1.1, ease: 'linear', nm: 'cbCurtainBg' }
+    };
+    this.PRESET_ORDER = ['none', 'slam', 'rise', 'fall', 'left', 'right', 'peek', 'zoom', 'spin', 'fade', 'wipe', 'posScaleExpo', 'scaleExpo', 'scaleRotExpo', 'scaleRotBounce', 'posBounce', 'slideBounce', 'zoomBounce', 'curtain', 'curtainBg'];
+    this.EASE = {
+      out: 'cubic-bezier(0.2, 0.7, 0.2, 1)',
+      inout: 'ease-in-out',
+      linear: 'linear',
+      snap: 'cubic-bezier(0.2, 0.9, 0.3, 1)',
+      bounce: 'cubic-bezier(0.3, 1.4, 0.5, 1)',
+      expo: 'cubic-bezier(0.16, 1, 0.3, 1)',
+      quint: 'cubic-bezier(0.22, 1, 0.36, 1)',
+      quad: 'cubic-bezier(0.5, 1, 0.89, 1)',
+      bounceS: 'cubic-bezier(0.34, 1.56, 0.64, 1)',
+      bounceM: 'cubic-bezier(0.3, 1.9, 0.5, 1)'
+    };
+    this.EASE_LABEL = { out: 'Suave', inout: 'Entra y sale', linear: 'Lineal', snap: 'Golpe', bounce: 'Rebote', expo: 'Expo', quint: 'Quint', quad: 'Quad', bounceS: 'Rebote corto', bounceM: 'Rebote medio' };
+    this.LOOP = {
+      ken: 'cbKen 9s linear infinite alternate',
+      slow: 'cbSlow 16s ease-in-out infinite alternate',
+      spinR: 'cbSpinR 40s linear infinite',
+      spinL: 'cbSpinL 40s linear infinite',
+      pulse: 'cbPulse 1.2s ease-in-out infinite',
+      float: 'cbFloat 2.4s ease-in-out infinite',
+      drift: 'cbDrift 5.5s ease-in-out infinite alternate',
+      blink: 'cbBlink 1s steps(1) infinite',
+      marqDown: 'cbMarqDown 90s linear infinite alternate',
+      marqUp: 'cbMarqUp 60s linear infinite alternate'
+    };
+    this.LOOP_LABEL = { '': 'Ninguna', ken: 'Zoom lento', slow: 'Zoom muy lento', spinR: 'Giro lento a la derecha', spinL: 'Giro lento a la izquierda', pulse: 'Pulso', float: 'Flotar', drift: 'Vaivén suave', blink: 'Parpadeo', marqDown: 'Columna baja', marqUp: 'Columna sube' };
+    this.OUTK = { pop: ['cbPopOut', 0.32], slide: ['cbSlideOut', 0.53], zoom: ['cbZoomOut', 0.73], fade: ['cbFadeOut', 0.5, 'ease'], sink: ['cbSinkOut', 0.6, 'ease-in'], right: ['cbRightOut', 0.7, 'cubic-bezier(0.5, 0, 0.9, 0.5)'] };
+    this.CLIP = {
+      rect: 'none',
+      banda: 'polygon(3% 0, 100% 0, 97% 100%, 0 100%)',
+      pincelada: 'polygon(6% 0, 96% 5%, 100% 38%, 94% 64%, 99% 100%, 4% 95%, 0 62%, 5% 30%)',
+      papel: 'polygon(0 6%, 5% 2%, 12% 7%, 20% 1%, 29% 6%, 38% 2%, 49% 7%, 60% 1%, 71% 6%, 82% 2%, 91% 6%, 100% 3%, 100% 100%, 0 100%)',
+      tri: 'polygon(100% 0, 100% 100%, 0 100%)'
+    };
+    this.SHAPE_LABEL = { rect: 'Rectángulo', banda: 'Banda', pincelada: 'Pincelada', papel: 'Papel roto' };
+    this.FONTS = [
+      { id: 'hv', label: 'HighVoltage Rough (del local)', fam: "'HighVoltage Rough', 'Bebas Neue', sans-serif", w: 400 },
+      { id: 'keepcalm', label: 'Keep Calm Medium (del local)', fam: "'Keep Calm', Arial, sans-serif", w: 400 },
+      { id: 'bebas', label: 'Bebas Neue', fam: "'Bebas Neue', sans-serif", w: 400 },
+      { id: 'arial', label: 'Arial', fam: "Arial, Helvetica, sans-serif", w: 400 },
+      { id: 'sg', label: 'Space Grotesk', fam: "'Space Grotesk', sans-serif", w: 700 },
+      { id: 'anton', label: 'Anton', fam: "Anton, sans-serif", w: 400 },
+      { id: 'oswald', label: 'Oswald', fam: "Oswald, sans-serif", w: 700 },
+      { id: 'archivo', label: 'Archivo Black', fam: "'Archivo Black', sans-serif", w: 400 },
+      { id: 'rubik', label: 'Rubik', fam: "Rubik, sans-serif", w: 700 },
+      { id: 'poppins', label: 'Poppins', fam: "Poppins, sans-serif", w: 700 },
+      { id: 'lobster', label: 'Lobster', fam: "Lobster, cursive", w: 400 },
+      { id: 'pacifico', label: 'Pacifico', fam: "Pacifico, cursive", w: 400 },
+      { id: 'marker', label: 'Permanent Marker', fam: "'Permanent Marker', cursive", w: 400 },
+      { id: 'bangers', label: 'Bangers', fam: "Bangers, cursive", w: 400 }
+    ];
+    this.IMGS = {
+      burgerHP: { label: 'Honey & Pepper', blob: 'media/burger-hp.webp', file: 'media/burger-hp.webp' },
+      papas: { label: 'Papas desenfocadas (solo papas)', blob: 'media/papas-solo.webp', file: 'media/papas-solo.webp' },
+      pincelada: { label: 'Pincelada celeste', blob: 'media/pincelada.webp', file: 'media/pincelada.webp' },
+      pinta: { label: 'Pinta de cerveza', blob: 'media/pinta.webp', file: 'media/pinta.webp' },
+      papasFoco: { label: 'Cucurucho de papas', blob: 'media/papas-foco.webp', file: 'media/papas-foco.webp' },
+      stickerArt: { label: 'Sello Artesanal', blob: 'media/sticker-artesanal.webp', file: 'media/sticker-artesanal.webp' },
+      papel: { label: 'Papel negro arrugado', blob: 'media/papel.webp', file: 'media/papel.webp' },
+      bSmoked: { label: 'Burger Smoked', blob: 'media/burger-smoked.webp', file: 'media/burger-smoked.webp' },
+      bCrispy: { label: 'Burger Crispy Chicken', blob: 'media/burger-crispy.webp', file: 'media/burger-crispy.webp' },
+      bCheese: { label: 'Burger Cheese', blob: 'media/burger-cheese.webp', file: 'media/burger-cheese.webp' },
+      bRoyale: { label: 'Burger Royale', blob: 'media/burger-royale.webp', file: 'media/burger-royale.webp' },
+      logoCB: { label: 'Logo Cabo Blanco', blob: 'media/logo.webp', file: 'media/logo.webp' }
+    };
+    this.COLORS = [
+      { hex: '#FFFFFF', label: 'Blanco' },
+      { hex: '#000000', label: 'Negro' },
+      { hex: '#139FD6', label: 'Celeste' },
+      { hex: '#F2B632', label: 'Mostaza' },
+      { hex: '#B8281F', label: 'Rojo' },
+      { hex: '#0B1320', label: 'Azul noche' }
+    ];
+
+    this.DATA = {
+      martes: { title: 'Martes y\nmiércoles', big: '20% OFF', sub: 'En Smoked, Royale y Cheese' },
+      happy: { title: 'Happy\nHour', hours: '19:00\n21:00', offer: '2 pintas\n+ papas', big: '20', small: '%\noff' },
+      carta: { title: 'Honey &\nPepper!', note: 'Miel, pimienta negra, huevo, panceta, cheddar, medallón 110g. Salsa CB, pan de papa.', l1: 'Con papas', p1: '$16900', l2: 'Sin papas', p2: '$12400' },
+      smoked: { title: 'Smoked!', note: 'Cebolla crispy, cheddar, panceta, salsa barbacoa, medallón 110g, pan de papa.', l1: 'Con papas', p1: '$0000', l2: 'Sin papas', p2: '$0000', img: 'bSmoked', asp: 1.25 },
+      crispy: { title: 'Crispy\nChicken!', note: 'Pollo crispy, cheddar, panceta, lechuga, tomate, mayo, pan de papa.', l1: 'Con papas', p1: '$0000', l2: 'Sin papas', p2: '$0000', img: 'bCrispy', asp: 1.07 },
+      cheese: { title: 'Cheese!', note: 'Medallón 110g, cheddar, mayo, pan de papa.', l1: 'Con papas', p1: '$0000', l2: 'Sin papas', p2: '$0000', img: 'bCheese', asp: 1.43 },
+      royale: { title: 'Royale!', note: 'Huevo, cheddar, panceta, lechuga, tomate, salsa CB, medallón 110g, pan de papa.', l1: 'Con papas', p1: '$0000', l2: 'Sin papas', p2: '$0000', img: 'bRoyale', asp: 1.23 },
+      edicion: { title: 'Edición\nlimitada!', name: 'Doppelganger!', note: 'Pan brioche, Epic alioli, medallón 110g, cheddar blanco, bacon, cebolla crispy.', l1: 'Con papas', p1: '$15500', l2: 'Sin papas', p2: '$10500' },
+      dia: { title: 'IPA DAY!', band: 'IPA $2000', note: 'Con la compra de cualquier combo, todas las IPA que quieras a $2000 c/u' },
+      trio: { title: 'Línea classic\n20% off!', sub: 'Martes y miércoles!', note: 'Incluye papas\nSolo pagos en efectivo', items: [['Cheese', '$10000'], ['Royale', '$12400'], ['Smoked', '$12400']] }
+    };
+
+    this.GROUPS = [
+      { id: 'promos', label: 'Promos', add: 'Agregar promo' },
+      { id: 'menu', label: 'Menú', add: 'Agregar hamburguesa' },
+      { id: 'limited', label: 'Ediciones limitadas', add: 'Agregar edición' },
+      { id: 'free', label: 'Libre (videos)', add: 'Agregar pieza libre' }
+    ];
+    this.state = {
+      dirty: false, needToken: false, tokDraft: '', status: '', busy: false, userImgs: [],
+      sel: 'p1',
+      selId: null,
+      tab: 'el',
+      mode: 'edit',
+      view: 'vertical',
+      rot: 'der',
+      show: true,
+      guide: false,
+      fontOpen: false,
+      confirmDel: null,
+      undo: null,
+      pieces: [
+        this.newPiece('p1', 'Happy Hour', 'promos', { from: '19:00', to: '21:00' }),
+        this.newPiece('p2', 'Honey & Pepper', 'menu'),
+        this.newPiece('p5', 'Martes y miércoles 20% off', 'promos', { days: { L: false, M: true, X: true, J: false, V: false, S: false, D: false } }),
+        this.newPiece('m1', 'Smoked', 'menu', { on: false }),
+        this.newPiece('m2', 'Crispy Chicken', 'menu', { on: false }),
+        this.newPiece('m3', 'Cheese', 'menu', { on: false }),
+        this.newPiece('m4', 'Royale', 'menu', { on: false }),
+        this.newPiece('p3', 'Edición limitada', 'limited'),
+        this.newPiece('p4', 'Video libre', 'free', { on: false })
+      ],
+      docs: {
+        p1: this.buildDoc('happy'),
+        p2: this.buildDoc('carta'),
+        p5: this.buildDoc('martes'),
+        m1: this.buildDoc('smoked'),
+        m2: this.buildDoc('crispy'),
+        m3: this.buildDoc('cheese'),
+        m4: this.buildDoc('royale'),
+        p3: this.buildDoc('edicion'),
+        p4: this.buildDoc('video')
+      },
+    };
+  }
+
+  mk(o) {
+    return Object.assign({
+      id: '', kind: 'text', name: '', x: 0, y: 0, w: 200, h: 60, rot: 0, op: 1, hidden: false,
+      text: '', font: 'arial', fsz: 24, color: '#FFFFFF', align: 'center', upper: false, distress: false, bw: 0, kx: 0, ky: 0, lh: 1.1,
+      label: '', img: '', fill: '#000000', radius: 0, shape: 'rect',
+      an: this.ani('none', 0, '')
+    }, o);
+  }
+
+  ani(p, delay, loop) {
+    return Object.assign({}, this.AP[p], { delay: delay || 0, loop: loop || '' });
+  }
+
+  nid() {
+    this._n += 1;
+    return 'e' + this._n;
+  }
+
+  buildDoc(kind) {
+    const mk = (o) => this.mk(Object.assign({ id: this.nid() }, o));
+    const A = (p, d, l) => this.ani(p, d, l);
+    const out = [];
+    if (kind === 'edicion') {
+      const d = this.DATA.edicion;
+      out.push(mk({ kind: 'image', name: 'Foto de fondo', x: 0, y: 0, w: 540, h: 960, fill: '#0B1320', label: 'Foto de fondo', an: A('none', 0, 'ken') }));
+      out.push(mk({ kind: 'image', name: 'Logo', x: 24, y: 92, w: 208, h: 88, rot: -8, radius: 0, fill: 'rgba(0, 0, 0, 0)', img: 'logoCB', label: 'Logo', an: A('fade', 0.1) }));
+      out.push(mk({ name: 'Título', text: d.title, x: 60, y: 184, w: 466, h: 230, rot: -5, font: 'hv', fsz: 112, lh: 0.92, upper: true, distress: false, align: 'left', an: A('slam', 0.1) }));
+      out.push(mk({ name: 'Nombre', text: d.name, x: 40, y: 630, w: 486, h: 88, rot: -5, font: 'hv', fsz: 72, upper: true, distress: false, align: 'left', an: A('rise', 0.9) }));
+      out.push(mk({ name: 'Descripción', text: d.note, x: 44, y: 744, w: 452, h: 110, font: 'arial', fsz: 22, lh: 1.35, upper: true, align: 'center', an: A('rise', 1.2) }));
+      out.push(mk({ font: 'keepcalm', name: 'Etiqueta 1', text: d.l1, x: 28, y: 858, w: 240, h: 30, fsz: 22, upper: true, an: A('rise', 1.5) }));
+      out.push(mk({ font: 'keepcalm', name: 'Precio 1', text: d.p1, x: 28, y: 886, w: 240, h: 58, fsz: 44, an: A('rise', 1.6) }));
+      out.push(mk({ font: 'keepcalm', name: 'Etiqueta 2', text: d.l2, x: 272, y: 858, w: 240, h: 30, fsz: 22, upper: true, an: A('rise', 1.7) }));
+      out.push(mk({ font: 'keepcalm', name: 'Precio 2', text: d.p2, x: 272, y: 886, w: 240, h: 58, fsz: 44, an: A('rise', 1.8) }));
+    } else if (kind === 'carta' || (this.DATA[kind] && this.DATA[kind].img)) {
+      const d = this.DATA[kind];
+      const bi = d.img || 'burgerHP', asp = d.asp || 1.52;
+      const bw = Math.min(440, Math.round(330 * asp)), bh = Math.round(bw / asp);
+      const im = (name, img, x, y, w, h, rot, an) => out.push(mk({ kind: 'image', name: name, img: img, x: x, y: y, w: w, h: h, rot: rot || 0, fill: 'rgba(0, 0, 0, 0)', radius: 0, label: name, an: an }));
+      out.push(mk({ kind: 'shape', name: 'Fondo', x: 0, y: 0, w: 540, h: 960, shape: 'rect', fill: '#0B0B0B', an: A('none', 0, '') }));
+      im('Papel negro', 'papel', -4, -3, 548, 966, 0, A('none', 0, ''));
+      im('Pincelada', 'pincelada', -90, 440, 720, 228, -2, A('wipe', 0.3));
+      im('Foto de la burger', bi, Math.round((540 - bw) / 2), 690 - bh, bw, bh, -2, A('zoomBounce', 0.6, 'slow'));
+      im('Papas desenfocadas', 'papas', -100, 640, 440, 360, 0, Object.assign(A('peek', 1.4, 'drift'), { dur: 1.2 }));
+      im('Logo', 'logoCB', 18, 36, 236, 103, -8, A('fade', 0.1));
+      out.push(mk({ name: 'Título', text: d.title, x: 40, y: 104, w: 490, h: 250, rot: -5, font: 'hv', fsz: 112, lh: 0.9, upper: true, distress: false, align: 'center', an: A('slam', 0.2) }));
+      out.push(mk({ name: 'Descripción', text: d.note, x: 52, y: 738, w: 436, h: 96, font: 'arial', fsz: 20, lh: 1.35, upper: true, align: 'center', an: A('rise', 1.1) }));
+      out.push(mk({ font: 'keepcalm', name: 'Etiqueta 1', text: d.l1, x: 40, y: 852, w: 220, h: 28, fsz: 20, upper: true, align: 'center', an: A('rise', 1.3) }));
+      out.push(mk({ font: 'keepcalm', name: 'Precio 1', text: d.p1, x: 40, y: 878, w: 220, h: 56, fsz: 44, align: 'center', an: A('rise', 1.4) }));
+      out.push(mk({ font: 'keepcalm', name: 'Etiqueta 2', text: d.l2, x: 280, y: 852, w: 220, h: 28, fsz: 20, upper: true, align: 'center', an: A('rise', 1.5) }));
+      out.push(mk({ font: 'keepcalm', name: 'Precio 2', text: d.p2, x: 280, y: 878, w: 220, h: 56, fsz: 44, align: 'center', an: A('rise', 1.6) }));
+    } else if (kind === 'martes') {
+      const d = this.DATA.martes;
+      const im = (name, img, x, y, w, h, rot, an) => out.push(mk({ kind: 'image', name: name, img: img, x: x, y: y, w: w, h: h, rot: rot || 0, fill: 'rgba(0, 0, 0, 0)', radius: 0, label: name, an: an }));
+      out.push(mk({ kind: 'shape', name: 'Fondo', x: 0, y: 0, w: 540, h: 960, shape: 'rect', fill: '#0B0B0B', an: A('none', 0, '') }));
+      im('Papel negro', 'papel', -4, -3, 548, 966, 0, A('none', 0, ''));
+      im('Pincelada', 'pincelada', -60, 380, 660, 210, -3, A('wipe', 0.3));
+      im('Logo', 'logoCB', 18, 36, 236, 103, -8, A('fade', 0.1));
+      out.push(mk({ name: 'Título', text: d.title, x: 30, y: 130, w: 480, h: 220, rot: -4, font: 'hv', fsz: 92, lh: 0.92, upper: true, distress: false, align: 'center', an: A('slam', 0.2) }));
+      im('Burger Smoked', 'bSmoked', -26, 370, 300, 240, -4, A('posBounce', 0.7, 'slow'));
+      im('Burger Cheese', 'bCheese', 262, 392, 300, 210, 4, A('posBounce', 0.9, 'slow'));
+      im('Burger Royale', 'bRoyale', 100, 500, 340, 276, 0, A('zoomBounce', 1.1, 'slow'));
+      out.push(mk({ font: 'keepcalm', name: 'Oferta', text: d.big, x: 10, y: 790, w: 520, h: 100, rot: -3, fsz: 84, lh: 1, align: 'center', an: A('slam', 1.5) }));
+      out.push(mk({ name: 'Detalle', text: d.sub, x: 40, y: 900, w: 460, h: 40, font: 'arial', fsz: 20, upper: true, align: 'center', an: A('rise', 1.9) }));
+    } else if (kind === 'video') {
+      out.push(mk({ kind: 'shape', name: 'Fondo', x: 0, y: 0, w: 540, h: 960, shape: 'rect', fill: '#000000', an: A('none', 0, '') }));
+      out.push(mk({ kind: 'video', name: 'Video', vid: '', x: 0, y: 0, w: 540, h: 960, label: 'Video', an: A('fade', 0.1) }));
+    } else if (kind === 'happy') {
+      const d = this.DATA.happy;
+      const im = (name, img, x, y, w, h, rot, an) => out.push(mk({ kind: 'image', name: name, img: img, x: x, y: y, w: w, h: h, rot: rot || 0, fill: 'rgba(0, 0, 0, 0)', radius: 0, label: name, an: an }));
+      out.push(mk({ kind: 'shape', name: 'Fondo', x: 0, y: 0, w: 540, h: 960, shape: 'rect', fill: '#0B0B0B', an: A('none', 0, '') }));
+      im('Papel negro', 'papel', -4, -3, 548, 966, 0, A('none', 0, ''));
+      im('Papas desenfocadas arriba', 'papas', 270, -110, 340, 290, 165, Object.assign(A('peek', 1.6, 'drift'), { ax: 120, ay: -170, dur: 1.2 }));
+      im('Pincelada', 'pincelada', -60, 545, 640, 203, -2, A('wipe', 0.3));
+      out.push(mk({ name: 'Título', text: d.title, x: 62, y: 166, w: 420, h: 330, rot: -3, kx: 0, ky: -7, font: 'hv', fsz: 150, lh: 0.88, upper: true, distress: false, align: 'left', an: A('slam', 0.2) }));
+      out.push(mk({ font: 'keepcalm', name: 'Horario', text: d.hours, x: 352, y: 316, w: 170, h: 122, rot: -3, ky: -7, fsz: 54, lh: 0.95, align: 'left', an: A('rise', 0.9) }));
+      im('Pinta izquierda', 'pinta', 38, 392, 212, 278, -42, Object.assign(A('posBounce', 0.7, 'drift'), { ay: 220 }));
+      im('Pinta derecha', 'pinta', 212, 430, 218, 286, 0, Object.assign(A('posBounce', 0.9, 'drift'), { ay: 220 }));
+      im('Cucurucho de papas', 'papasFoco', 322, 560, 208, 222, 0, A('posScaleExpo', 1.3));
+      im('Sello', 'stickerArt', 76, 592, 132, 136, 0, A('zoomBounce', 1.6));
+      im('Papas desenfocadas abajo', 'papas', -120, 690, 400, 341, 0, Object.assign(A('peek', 1.7, 'drift'), { dur: 1.2 }));
+      im('Logo', 'logoCB', 22, 96, 236, 103, -8, A('fade', 0.1));
+      out.push(mk({ font: 'keepcalm', name: 'Oferta', text: d.offer, x: 22, y: 840, w: 258, h: 110, fsz: 42, lh: 0.95, upper: true, align: 'right', an: A('rise', 2.0) }));
+      out.push(mk({ kind: 'shape', name: 'Barra', x: 288, y: 828, w: 4, h: 128, shape: 'rect', fill: '#FFFFFF', an: A('fade', 2.1) }));
+      out.push(mk({ font: 'keepcalm', name: 'Número', text: d.big, x: 300, y: 826, w: 150, h: 130, fsz: 118, lh: 1, align: 'left', an: A('slam', 2.2) }));
+      out.push(mk({ font: 'keepcalm', name: 'Porcentaje', text: d.small, x: 456, y: 838, w: 80, h: 110, fsz: 50, lh: 0.8, align: 'left', an: A('rise', 2.4) }));
+    } else if (kind === 'dia') {
+      const d = this.DATA.dia;
+      out.push(mk({ kind: 'image', name: 'Foto de fondo', x: 0, y: 0, w: 540, h: 960, fill: '#0B1320', label: 'Foto de fondo', an: A('none', 0, 'ken') }));
+      out.push(mk({ kind: 'image', name: 'Logo', x: 24, y: 80, w: 208, h: 88, rot: -8, radius: 0, fill: 'rgba(0, 0, 0, 0)', img: 'logoCB', label: 'Logo', an: A('fade', 0.1) }));
+      out.push(mk({ kind: 'image', name: 'Logo aliado', x: 352, y: 428, w: 160, h: 184, rot: 5, radius: 20, fill: '#000000', label: 'Logo aliado', an: A('fade', 0.4) }));
+      out.push(mk({ name: 'Título', text: d.title, x: 28, y: 192, w: 484, h: 170, font: 'hv', fsz: 150, lh: 0.95, upper: true, distress: false, align: 'center', an: A('slam', 0.1) }));
+      out.push(mk({ kind: 'shape', name: 'Banda', x: 16, y: 772, w: 508, h: 124, rot: -3, shape: 'banda', fill: '#000000', an: A('left', 0.6) }));
+      out.push(mk({ name: 'Texto de la banda', text: d.band, x: 16, y: 772, w: 508, h: 124, rot: -3, font: 'hv', fsz: 76, upper: true, align: 'center', an: A('fade', 1.1) }));
+      out.push(mk({ name: 'Descripción', text: d.note, x: 28, y: 906, w: 484, h: 52, fsz: 22, lh: 1.35, upper: true, an: A('rise', 1.3) }));
+    } else if (kind === 'trio') {
+      const d = this.DATA.trio;
+      out.push(mk({ kind: 'shape', name: 'Fondo', x: 0, y: 0, w: 540, h: 960, shape: 'rect', fill: '#141414', an: A('none', 0, '') }));
+      out.push(mk({ kind: 'image', name: 'Logo', x: 24, y: 28, w: 192, h: 80, rot: -8, radius: 0, fill: 'rgba(0, 0, 0, 0)', img: 'logoCB', label: 'Logo', an: A('fade', 0.1) }));
+      out.push(mk({ font: 'keepcalm', name: 'Subtítulo', text: d.sub, x: 236, y: 48, w: 290, h: 44, fsz: 22, upper: true, align: 'right', an: A('fade', 0.3) }));
+      out.push(mk({ name: 'Título', text: d.title, x: 32, y: 124, w: 496, h: 180, rot: -4, font: 'hv', fsz: 84, lh: 0.95, upper: true, distress: false, align: 'left', an: A('slam', 0.1) }));
+      out.push(mk({ kind: 'shape', name: 'Pincelada', x: 16, y: 304, w: 508, h: 380, shape: 'pincelada', fill: '#139FD6', an: A('wipe', 0.2) }));
+      out.push(mk({ kind: 'image', name: 'Producto (PNG sin fondo)', x: 40, y: 316, w: 460, h: 356, fill: 'rgba(255, 255, 255, 0.18)', label: 'Producto (PNG sin fondo)', an: A('zoom', 0.7) }));
+      d.items.forEach((it, i) => {
+        out.push(mk({ name: 'Nombre ' + (i + 1), text: it[0], x: 36, y: 700 + 60 * i, w: 300, h: 56, font: 'hv', fsz: 52, upper: true, distress: false, align: 'left', an: A('rise', 1.1 + 0.2 * i) }));
+        out.push(mk({ font: 'keepcalm', name: 'Precio ' + (i + 1), text: it[1], x: 330, y: 700 + 60 * i, w: 174, h: 56, fsz: 36, align: 'right', an: A('rise', 1.1 + 0.2 * i) }));
+      });
+      out.push(mk({ name: 'Descripción', text: d.note, x: 36, y: 890, w: 468, h: 60, fsz: 20, lh: 1.3, upper: true, an: A('rise', 1.8) }));
+    } else if (kind === 'menu3') {
+      const AO = (p, d, o) => Object.assign(A(p, d), { out: o });
+      const BG = ['#0B0B0B', '#0B5FA5', '#3D4046'];
+      const items = [
+        ['BACON JAM', 'Pan de papa, medallón 110g, cheddar x2, mermelada de panceta, tomate, lechuga, salsa CB.', '$15500', '#139FD6'],
+        ['CRIOLLA', 'Descripción del producto.', '$12400', '#FFFFFF'],
+        ['LÍNEA CLASSIC', 'Martes y miércoles. Incluye papas. Solo efectivo.', '', '']
+      ];
+      items.forEach((it, i) => {
+        const by = i * 320;
+        const d = 0.25 * i;
+        out.push(mk({ kind: 'shape', name: 'Bloque ' + (i + 1), x: 0, y: by, w: 540, h: 320, shape: 'rect', fill: BG[i], an: AO('wipe', d, 'fade') }));
+        out.push(mk({ kind: 'image', name: 'Media burger ' + (i + 1), x: 290, y: by + 20, w: 380, h: 280, fill: 'rgba(255, 255, 255, 0.14)', label: 'Media burger (PNG sin fondo)', an: AO('right', 0.5 + d, 'right') }));
+        out.push(mk({ kind: 'smoke', name: 'Humo ' + (i + 1), x: 330, y: by - 190, w: 160, h: 240, op: 0.7, vid: 'media/humo.mp4', an: AO('fade', 1.1 + d, 'fade') }));
+        out.push(mk({ name: 'Nombre ' + (i + 1), text: it[0], x: 24, y: by + 36, w: 270, h: 112, font: 'hv', fsz: 58, lh: 0.95, upper: true, align: 'left', an: AO('rise', 0.7 + d, 'sink') }));
+        out.push(mk({ name: 'Descripción ' + (i + 1), text: it[1], x: 24, y: by + 148, w: 250, h: 84, fsz: 16, lh: 1.35, align: 'left', color: '#E6E6E6', an: AO('fade', 0.9 + d, 'fade') }));
+        if (it[2]) {
+          out.push(mk({ name: 'Precio ' + (i + 1), text: it[2], x: 24, y: by + 254, w: 220, h: 60, font: 'keepcalm', fsz: 52, align: 'left', color: it[3], an: AO('rise', 1.0 + d, 'sink') }));
+        } else {
+          out.push(mk({ kind: 'shape', name: 'Banda descuento', x: 14, y: by + 222, w: 290, h: 72, rot: -3, shape: 'banda', fill: '#000000', an: AO('left', 1.15, 'fade') }));
+          out.push(mk({ name: 'Descuento', text: '20% OFF', x: 14, y: by + 222, w: 290, h: 72, rot: -3, font: 'keepcalm', fsz: 44, an: AO('fade', 1.5, 'fade') }));
+        }
+      });
+    } else if (kind === 'bacon') {
+      out.push(mk({ kind: 'shape', name: 'Fondo', x: 0, y: 0, w: 540, h: 960, shape: 'rect', fill: '#05070C', an: A('none', 0, '') }));
+      const cols = [[108, 'JAM! CON BACON JAM! CON BACON JAM! CON', 'marqDown'], [270, 'CON BACON JAM! CON BACON JAM! CON BACON', 'marqUp'], [432, 'BACON JAM! CON BACON JAM! CON BACON JAM!', 'marqUp']];
+      cols.forEach((c, i) => {
+        out.push(mk({ name: 'Columna ' + (i + 1), text: c[1], x: c[0] - 1600, y: 395, w: 3200, h: 170, rot: 90, font: 'hv', fsz: 170, lh: 1, upper: true, color: '#139FD6', an: A('fade', 0.1 * i, c[2]) }));
+      });
+      out.push(mk({ kind: 'smoke', name: 'Humo', x: 130, y: 90, w: 280, h: 420, op: 0.85, color: '#C9D6D3', vid: 'media/humo.mp4', an: A('fade', 0.8) }));
+      out.push(mk({ kind: 'image', name: 'Foto del producto', x: 67, y: 270, w: 370, h: 285, rot: -4, fill: 'rgba(255, 255, 255, 0.18)', label: 'Foto del producto (PNG sin fondo)', an: A('zoomBounce', 0.5) }));
+      out.push(mk({ kind: 'shape', name: 'Borde del papel', x: 98, y: 620, w: 320, h: 284, rot: 2, shape: 'papel', fill: '#FFFFFF', an: A('rise', 1.1) }));
+      out.push(mk({ kind: 'shape', name: 'Papel', x: 98, y: 628, w: 320, h: 276, rot: 2, shape: 'papel', fill: '#0B0D12', an: A('rise', 1.2) }));
+      out.push(mk({ name: 'Descripción', text: 'BACON JAM: pan de papa, medallón 110g, cheddar x2, mermelada de panceta, tomate, lechuga, salsa CB.', x: 120, y: 700, w: 280, h: 150, rot: 2, font: 'arial', fsz: 19, lh: 1.35, align: 'left', color: '#FFFFFF', an: A('fade', 1.7) }));
+      out.push(mk({ kind: 'shape', name: 'Esquina', x: 376, y: 870, w: 40, h: 34, rot: 2, shape: 'tri', fill: '#139FD6', an: A('fade', 1.8) }));
+    } else if (kind === 'eco' || kind === 'cortina') {
+      out.push(mk({ kind: 'shape', name: 'Fondo', x: 0, y: 0, w: 540, h: 960, shape: 'rect', fill: '#000000', an: A('none', 0, '') }));
+      if (kind === 'eco') {
+        for (let i = 0; i < 5; i++) {
+          out.push(mk({ name: 'Eco ' + (i + 1), text: 'TÍTULO', x: 20, y: 90 + i * 165, w: 500, h: 150, op: 0.4 + i * 0.12, font: 'hv', fsz: 150, lh: 1, upper: true, color: '#139FD6', an: A('rise', 1.1 + i * 0.12) }));
+        }
+        out.push(mk({ kind: 'image', name: 'Foto del producto', x: 50, y: 270, w: 440, h: 420, fill: 'rgba(255, 255, 255, 0.18)', label: 'Foto del producto (PNG sin fondo)', an: A('zoomBounce', 1.5) }));
+        out.push(mk({ kind: 'image', name: 'Logo', x: 24, y: 24, w: 190, h: 80, rot: -6, radius: 0, fill: 'rgba(0, 0, 0, 0)', img: 'logoCB', label: 'Logo', an: A('fade', 1.2) }));
+        out.push(mk({ name: 'Título', text: 'TÍTULO!', x: 20, y: 700, w: 500, h: 150, rot: -4, font: 'hv', fsz: 130, lh: 1, upper: true, distress: false, an: A('slideBounce', 1.9) }));
+        out.push(mk({ name: 'Precio', text: '$15500', x: 120, y: 860, w: 300, h: 80, font: 'keepcalm', fsz: 70, color: '#139FD6', an: A('posBounce', 2.2) }));
+      } else {
+        out.push(mk({ kind: 'image', name: 'Logo', x: 24, y: 24, w: 190, h: 80, rot: -6, radius: 0, fill: 'rgba(0, 0, 0, 0)', img: 'logoCB', label: 'Logo', an: A('fade', 1.2) }));
+        out.push(mk({ name: 'Título', text: 'TU PROMO!', x: 20, y: 280, w: 500, h: 280, rot: -5, font: 'hv', fsz: 170, lh: 0.95, upper: true, distress: false, an: A('zoomBounce', 1.0) }));
+        out.push(mk({ font: 'keepcalm', name: 'Subtítulo', text: 'Subtítulo', x: 40, y: 600, w: 460, h: 50, fsz: 30, upper: true, an: A('rise', 1.5) }));
+        out.push(mk({ kind: 'shape', name: 'Banda', x: 16, y: 700, w: 508, h: 120, rot: -3, shape: 'banda', fill: '#139FD6', an: A('left', 1.7) }));
+        out.push(mk({ name: 'Precio', text: '$15500', x: 16, y: 700, w: 508, h: 120, rot: -3, font: 'keepcalm', fsz: 84, color: '#000000', an: A('fade', 2.1) }));
+      }
+      out.push(mk({ kind: 'shape', name: 'Cortina fondo', x: 0, y: 0, w: 540, h: 960, shape: 'rect', fill: '#139FD6', an: A('curtainBg', 0) }));
+      out.push(mk({ name: 'Cortina letra', text: 'C', x: -60, y: 40, w: 660, h: 880, font: 'hv', fsz: 900, lh: 1, color: '#000000', an: A('curtain', 0) }));
+    } else {
+      out.push(mk({ kind: 'shape', name: 'Fondo', x: 0, y: 0, w: 540, h: 960, shape: 'rect', fill: '#000000', an: A('none', 0, '') }));
+      out.push(mk({ name: 'Título', text: 'Título!', x: 40, y: 360, w: 460, h: 160, font: 'hv', fsz: 120, upper: true, distress: false, an: A('slam', 0.1) }));
+    }
+    return out;
+  }
+
+  newPiece(id, name, group, extra) {
+    return Object.assign({ id: id, name: name, group: group, secs: 8, from: '00:00', to: '23:59', days: { L: true, M: true, X: true, J: true, V: true, S: true, D: true }, out: false, auto: true, on: true }, extra || {});
+  }
+
+  cur() {
+    const s = this.state;
+    return s.pieces.find((p) => p.id === s.sel) || s.pieces[0];
+  }
+
+  setPiece(patch) {
+    const s = this.state;
+    this.setState({ pieces: s.pieces.map((p) => (p.id === s.sel ? Object.assign({}, p, patch) : p)) });
+  }
+
+  addPiece(group) {
+    const s = this.state;
+    const id = 'p' + (Date.now() % 1000000) + Math.floor(Math.random() * 100);
+    const pc = this.newPiece(id, 'Pieza nueva', group);
+    const doc = this.buildDoc(group === 'free' ? 'video' : 'blank');
+    const last = s.pieces.map((p) => p.group).lastIndexOf(group);
+    const arr = s.pieces.slice();
+    arr.splice(last + 1, 0, pc);
+    this.restart({ pieces: arr, docs: Object.assign({}, s.docs, { [id]: doc }), sel: id, selId: null, fontOpen: false });
+  }
+
+  dupPiece() {
+    const s = this.state;
+    const c = this.cur();
+    const id = 'p' + (Date.now() % 1000000) + Math.floor(Math.random() * 100);
+    const copy = Object.assign({}, c, { id: id, name: c.name + ' (copia)', days: Object.assign({}, c.days) });
+    const arr = s.pieces.slice();
+    arr.splice(arr.findIndex((p) => p.id === c.id) + 1, 0, copy);
+    this.restart({ pieces: arr, docs: Object.assign({}, s.docs, { [id]: (s.docs[c.id] || []).map((e) => Object.assign({}, e, { an: Object.assign({}, e.an) })) }), sel: id, selId: null, fontOpen: false });
+  }
+
+  delPiece() {
+    const s = this.state;
+    if (s.pieces.length < 2) return;
+    const c = this.cur();
+    if (s.confirmDel !== c.id) { this.setState({ confirmDel: c.id }); return; }
+    const idx = s.pieces.findIndex((p) => p.id === c.id);
+    const arr = s.pieces.filter((p) => p.id !== c.id);
+    const docs = Object.assign({}, s.docs);
+    const gone = docs[c.id];
+    delete docs[c.id];
+    this.restart({ pieces: arr, docs: docs, sel: arr[Math.max(0, idx - 1)].id, selId: null, fontOpen: false, confirmDel: null, undo: { piece: c, doc: gone, idx: idx } });
+  }
+
+  undoDel() {
+    const s = this.state;
+    if (!s.undo) return;
+    const u = s.undo;
+    const arr = s.pieces.slice();
+    arr.splice(Math.min(u.idx, arr.length), 0, u.piece);
+    this.restart({ pieces: arr, docs: Object.assign({}, s.docs, { [u.piece.id]: u.doc }), sel: u.piece.id, selId: null, fontOpen: false, confirmDel: null, undo: null });
+  }
+
+  movePiece(dir) {
+    const s = this.state;
+    const c = this.cur();
+    const arr = s.pieces.slice();
+    const i = arr.findIndex((p) => p.id === c.id);
+    let k = i + dir;
+    while (k >= 0 && k < arr.length && arr[k].group !== c.group) k += dir;
+    if (k < 0 || k >= arr.length) return;
+    const t = arr[i];
+    arr[i] = arr[k];
+    arr[k] = t;
+    this.setState({ pieces: arr });
+  }
+
+  els() {
+    return this.state.docs[this.state.sel] || [];
+  }
+
+  setDoc(arr) {
+    const s = this.state;
+    this.setState({ docs: Object.assign({}, s.docs, { [s.sel]: arr }) });
+  }
+
+  patchEl(id, patch) {
+    this.setDoc(this.els().map((e) => (e.id === id ? Object.assign({}, e, patch) : e)));
+  }
+
+  patchAn(id, patch) {
+    this.setDoc(this.els().map((e) => (e.id === id ? Object.assign({}, e, { an: Object.assign({}, e.an, patch) }) : e)));
+  }
+
+  restart(next) {
+    this.setState(Object.assign({}, next, { show: false }));
+    setTimeout(() => this.setState({ show: true }), 60);
+  }
+
+  outlineShadow(bw, color) {
+    const r = Number(bw) || 0;
+    if (r <= 0) return 'none';
+    const out = [];
+    const rings = r > 3 ? [r, r * 0.55] : [r];
+    rings.forEach((q) => {
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * Math.PI * 2;
+        out.push((Math.cos(a) * q).toFixed(2) + 'px ' + (Math.sin(a) * q).toFixed(2) + 'px 0 ' + color);
+      }
+    });
+    return out.join(',');
+  }
+
+  numSetter(key, scale) {
+    return (ev) => {
+      const v = parseFloat(ev.target.value);
+      const id = this.state.selId;
+      if (!id || isNaN(v)) return;
+      this.patchEl(id, { [key]: scale ? v / scale : v });
+    };
+  }
+
+  anSetter(key) {
+    return (ev) => {
+      const v = parseFloat(ev.target.value);
+      const id = this.state.selId;
+      if (!id || isNaN(v)) return;
+      this.patchAn(id, { [key]: v, preset: 'custom', nm: this.curAn(id).nm || 'cbIn' });
+    };
+  }
+
+  curAn(id) {
+    const e = this.els().find((x) => x.id === id);
+    return e ? e.an : {};
+  }
+
+  addEl(kind) {
+    const base = { id: this.nid() };
+    let o;
+    if (kind === 'text') {
+      o = this.mk(Object.assign(base, { name: 'Texto nuevo', text: 'Texto nuevo', x: 100, y: 400, w: 340, h: 90, font: 'hv', fsz: 64, upper: true, an: this.ani('rise', 0.2) }));
+    } else if (kind === 'image') {
+      o = this.mk(Object.assign(base, { kind: 'image', name: 'Imagen nueva', x: 120, y: 300, w: 300, h: 300, fill: 'rgba(255, 255, 255, 0.18)', label: 'Imagen', an: this.ani('fade', 0.2) }));
+    } else if (kind === 'smoke') {
+      o = this.mk(Object.assign(base, { kind: 'smoke', name: 'Humo', x: 150, y: 200, w: 240, h: 360, op: 0.8, color: '#FFFFFF', vid: 'media/humo.mp4', an: this.ani('fade', 0.3, '') }));
+    } else {
+      o = this.mk(Object.assign(base, { kind: 'shape', name: 'Forma nueva', x: 90, y: 420, w: 360, h: 110, shape: 'banda', fill: '#139FD6', an: this.ani('left', 0.2) }));
+    }
+    this.setState({ selId: o.id, tab: 'el' });
+    this.setDoc(this.els().concat([o]));
+  }
+
+  onDown(e) {
+    const s = this.state;
+    if (s.mode !== 'edit' || s.view !== 'vertical') return;
+    if (e.button !== undefined && e.button !== 0) return;
+    const stage = e.currentTarget;
+    const rect = stage.getBoundingClientRect();
+    const sc = rect.width / 297;
+    const t = e.target;
+    const h = t && t.closest ? t.closest('[data-handle]') : null;
+    const n = t && t.closest ? t.closest('[data-el]') : null;
+    const sx = e.clientX;
+    const sy = e.clientY;
+    if (h && s.selId) {
+      const el = this.els().find((x) => x.id === s.selId);
+      const node = stage.querySelector('[data-el="' + s.selId + '"]');
+      if (!el || !node) return;
+      const r = node.getBoundingClientRect();
+      this._drag = { mode: h.getAttribute('data-handle'), id: el.id, sx: sx, sy: sy, sc: sc, start: Object.assign({}, el), cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+    } else if (n) {
+      const id = n.getAttribute('data-el');
+      const el = this.els().find((x) => x.id === id);
+      if (!el) return;
+      this.setState({ selId: id, fontOpen: false });
+      this._drag = { mode: 'move', id: id, sx: sx, sy: sy, sc: sc, start: Object.assign({}, el) };
+    } else {
+      this.setState({ selId: null, fontOpen: false });
+      return;
+    }
+    try { stage.setPointerCapture(e.pointerId); } catch (err) { /* sin captura */ }
+  }
+
+  onMove(e) {
+    const d = this._drag;
+    if (!d) return;
+    const k = d.sc * 0.55;
+    const dx = (e.clientX - d.sx) / k;
+    const dy = (e.clientY - d.sy) / k;
+    const st = d.start;
+    if (d.mode === 'move') {
+      let nx = Math.round(st.x + dx);
+      const ny = Math.round(st.y + dy);
+      let snap = false;
+      if (Math.abs(nx + st.w / 2 - 270) < 8) { nx = Math.round(270 - st.w / 2); snap = true; }
+      if (snap !== this.state.guide) this.setState({ guide: snap });
+      this.patchEl(d.id, { x: nx, y: ny });
+    } else if (d.mode === 'br') {
+      const r = Math.max(0.1, (st.w + dx) / st.w);
+      const patch = { w: Math.round(st.w * r), h: Math.round(st.h * r) };
+      if (st.kind === 'text') patch.fsz = Math.max(6, Math.round(st.fsz * r));
+      this.patchEl(d.id, patch);
+    } else if (d.mode === 'r') {
+      this.patchEl(d.id, { w: Math.max(20, Math.round(st.w + dx)) });
+    } else if (d.mode === 'b') {
+      this.patchEl(d.id, { h: Math.max(20, Math.round(st.h + dy)) });
+    } else if (d.mode === 'skY' || d.mode === 'skX') {
+      const rr = (st.rot || 0) * Math.PI / 180;
+      const lx = dx * Math.cos(rr) + dy * Math.sin(rr);
+      const ly = -dx * Math.sin(rr) + dy * Math.cos(rr);
+      if (d.mode === 'skY') {
+        const a = Math.max(-60, Math.min(60, Math.round(Math.atan2(ly, st.w / 2) * 180 / Math.PI + (st.ky || 0))));
+        this.patchEl(d.id, { ky: a });
+      } else {
+        const a = Math.max(-60, Math.min(60, Math.round(-Math.atan2(lx, st.h / 2) * 180 / Math.PI + (st.kx || 0))));
+        this.patchEl(d.id, { kx: a });
+      }
+    } else if (d.mode === 'rot') {
+      let ang = Math.atan2(e.clientY - d.cy, e.clientX - d.cx) * 180 / Math.PI + 90;
+      ang = Math.round(ang);
+      if (ang > 180) ang -= 360;
+      if (Math.abs(ang) < 4) ang = 0;
+      this.patchEl(d.id, { rot: ang });
+    }
+  }
+
+  onUp(e) {
+    this._drag = null;
+    if (this.state.guide) this.setState({ guide: false });
+    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch (err) { /* sin captura */ }
+  }
+
+  renderVals() {
+    const s = this.state;
+    const els = this.els();
+    const play = s.mode === 'play' || s.view === 'envio';
+    const isVert = s.view === 'vertical';
+    const isEnvio = !isVert;
+    const isDer = s.rot === 'der';
+    const isIzq = !isDer;
+    const on = '#1E1B18';
+    const onFg = '#FBF6EC';
+    const off = '#FFFFFF';
+    const offFg = '#1E1B18';
+
+    const fontOf = (id) => this.FONTS.find((f) => f.id === id) || this.FONTS[1];
+
+    const view = els.filter((e) => !e.hidden).map((e) => {
+      const an = e.an;
+      const f = fontOf(e.font);
+      const hx = (e.color || '#FFFFFF').replace('#', '');
+      const rgb = parseInt(hx.slice(0, 2), 16) + ',' + parseInt(hx.slice(2, 4), 16) + ',' + parseInt(hx.slice(4, 6), 16);
+      const blobs = [[0, 5.2, 0, 12], [18, 6.4, 1.3, -14], [36, 4.8, 2.4, 10], [54, 6.0, 0.7, -12], [70, 5.5, 3.1, 14]].map((b) =>
+        'position:absolute;left:' + b[0] + '%;bottom:0;width:46%;height:46%;border-radius:50%;background:radial-gradient(circle, rgba(' + rgb + ',0.85) 0%, rgba(' + rgb + ',0) 68%);--sx:' + b[3] + 'px;' +
+        (play ? 'opacity:0;animation:cbSmoke ' + b[1] + 's linear ' + b[2] + 's infinite' : 'opacity:0.35') + (e.vid ? ';display:none' : ''));
+      let inStyle = '';
+      if (play && (an.nm || this.OUTK[an.out])) {
+        inStyle = '--ax:' + an.ax + 'px;--ay:' + an.ay + 'px;--as:' + an.as + ';--ar:' + an.ar + 'deg;--ao:' + an.ao +
+          ';animation:' + [an.nm ? an.nm + ' ' + an.dur + 's ' + (this.EASE[an.ease] || 'ease-out') + ' ' + an.delay + 's both' : '', this.OUTK[an.out] ? this.OUTK[an.out][0] + ' ' + this.OUTK[an.out][1] + 's ' + (this.OUTK[an.out][2] || 'linear') + ' ' + Math.max(0.5, this.cur().secs - this.OUTK[an.out][1] - 0.03) + 's forwards' : ''].filter(Boolean).join(', ');
+      }
+      const loopStyle = play && an.loop && this.LOOP[an.loop] ? 'animation:' + this.LOOP[an.loop] : '';
+      return {
+        id: e.id,
+        x: e.x, y: e.y, w: e.w, h: e.h, rot: e.rot, kx: e.kx || 0, ky: e.ky || 0, op: e.op,
+        inStyle: inStyle,
+        loopStyle: loopStyle,
+        isText: e.kind === 'text',
+        isImage: e.kind === 'image' && !(e.img && this.IMGS[e.img]),
+        isPic: e.kind === 'image' && !!(e.img && this.IMGS[e.img]),
+        isVid: e.kind === 'video' && !!e.vid,
+        isVidPh: e.kind === 'video' && !e.vid,
+        isrc: e.img && this.IMGS[e.img] ? this.IMGS[e.img].blob : '',
+        isShape: e.kind === 'shape',
+        isSmoke: e.kind === 'smoke',
+        smokeVideo: e.kind === 'smoke' && !!e.vid,
+        vsrc: (this._local && this._local[e.vid]) || e.vid || '',
+        sm1: blobs[0], sm2: blobs[1], sm3: blobs[2], sm4: blobs[3], sm5: blobs[4],
+        text: e.text,
+        ff: f.fam,
+        fw: f.w,
+        fsz: e.fsz,
+        lh: e.lh,
+        color: e.color,
+        align: e.align,
+        tt: e.upper ? 'uppercase' : 'none',
+        filter: e.distress ? 'url(#cbDistress)' : 'none',
+        tshadow: this.outlineShadow(e.bw, e.color),
+        radius: e.radius,
+        fill: e.fill,
+        label: e.label,
+        clip: this.CLIP[e.shape] || 'none'
+      };
+    });
+
+    const selEl = els.find((e) => e.id === s.selId) || null;
+    const hasSel = !!selEl;
+    const showSel = hasSel && !play && !selEl.hidden;
+
+    const sp = selEl ? {
+      name: selEl.name,
+      x: Math.round(selEl.x), y: Math.round(selEl.y), w: Math.round(selEl.w), h: Math.round(selEl.h),
+      rot: Math.round(selEl.rot), opPct: Math.round(selEl.op * 100),
+      text: selEl.text, fsz: Math.round(selEl.fsz)
+    } : { name: '', x: 0, y: 0, w: 0, h: 0, rot: 0, opPct: 100, text: '', fsz: 0 };
+
+    const selBox = selEl ? { x: selEl.x, y: selEl.y, w: selEl.w, h: selEl.h, rot: selEl.rot, kx: selEl.kx || 0, ky: selEl.ky || 0 } : { x: 0, y: 0, w: 0, h: 0, rot: 0, kx: 0, ky: 0 };
+
+    const an = selEl ? selEl.an : this.AP.none;
+    const anView = {
+      dur: Math.round((an.dur || 0) * 100) / 100,
+      delay: Math.round((an.delay || 0) * 100) / 100,
+      ax: an.ax, ay: an.ay, as: an.as, ar: an.ar, ao: an.ao
+    };
+
+    const cp = this.cur();
+    const pieceRows = [];
+    const rowBase = { isHead: false, isPiece: false, isAdd: false, label: '', name: '', status: '', chipFg: '#1F5B2A', border: 'transparent', pick: () => {} };
+    this.GROUPS.forEach((g) => {
+      pieceRows.push(Object.assign({}, rowBase, { isHead: true, label: g.label }));
+      s.pieces.filter((p) => p.group === g.id).forEach((p) => {
+        let chipFg = '#1F5B2A';
+        const dn = [['L', 'Lun'], ['M', 'Mar'], ['X', 'Mié'], ['J', 'Jue'], ['V', 'Vie'], ['S', 'Sáb'], ['D', 'Dom']].filter((d) => p.days && p.days[d[0]]).map((d) => d[1]);
+        const allDays = dn.length === 7;
+        let status = (p.from === '00:00' && p.to === '23:59') ? (allDays ? 'Siempre' : dn.join(', ')) : p.from + ' a ' + p.to + (allDays ? '' : ' · ' + dn.join(', '));
+        if (!p.on) { status = 'Apagada'; chipFg = '#5E574E'; }
+        else if (p.out) { status = 'Sin stock'; chipFg = '#8A1D16'; }
+        else if (status !== 'Siempre') chipFg = '#23467A';
+        pieceRows.push(Object.assign({}, rowBase, { isPiece: true, name: p.name, status: status, chipFg: chipFg, border: s.sel === p.id ? '#B8281F' : 'transparent', pick: () => this.restart({ sel: p.id, selId: null, fontOpen: false }) }));
+      });
+      pieceRows.push(Object.assign({}, rowBase, { isAdd: true, label: '+ ' + g.add, pick: () => this.addPiece(g.id) }));
+    });
+    const groupItems = this.GROUPS.map((g) => {
+      const p = cp.group === g.id;
+      return { label: g.label, pressed: p, bg: p ? on : off, fg: p ? onFg : offFg, pick: () => this.setPiece({ group: g.id }) };
+    });
+
+    const layerItems = els.slice().reverse().map((e) => ({
+      name: e.name,
+      eye: e.hidden ? '○' : '●',
+      visible: !e.hidden,
+      border: e.id === s.selId ? '#B8281F' : 'transparent',
+      bg: e.id === s.selId ? '#FFFFFF' : '#F6F1E7',
+      pick: () => this.setState({ selId: e.id, tab: 'el', fontOpen: false }),
+      toggle: () => this.patchEl(e.id, { hidden: !e.hidden })
+    }));
+
+    const curFont = selEl ? fontOf(selEl.font) : this.FONTS[1];
+    const fontOpts = this.FONTS.map((f) => ({
+      label: f.label,
+      fam: f.fam,
+      bg: selEl && f.id === selEl.font ? '#F2B632' : '#FFFFFF',
+      pick: () => { if (s.selId) this.patchEl(s.selId, { font: f.id }); this.setState({ fontOpen: false }); }
+    }));
+
+    const alignItems = [['left', 'Izq.'], ['center', 'Centro'], ['right', 'Der.']].map((a) => {
+      const p = !!selEl && selEl.align === a[0];
+      return { label: a[1], pressed: p, bg: p ? on : off, fg: p ? onFg : offFg, pick: () => { if (s.selId) this.patchEl(s.selId, { align: a[0] }); } };
+    });
+
+    const upP = !!selEl && !!selEl.upper;
+    const dsP = !!selEl && !!selEl.distress;
+
+    const shapeItems = ['rect', 'banda', 'pincelada', 'papel'].map((k) => {
+      const p = !!selEl && selEl.shape === k;
+      return { label: this.SHAPE_LABEL[k], pressed: p, bg: p ? on : off, fg: p ? onFg : offFg, pick: () => { if (s.selId) this.patchEl(s.selId, { shape: k }); } };
+    });
+
+    const colorKey = selEl && (selEl.kind === 'text' || selEl.kind === 'smoke') ? 'color' : 'fill';
+    const imgItems = [{ k: '', label: 'Sin foto' }].concat(Object.keys(this.IMGS).map((k) => ({ k: k, label: this.IMGS[k].label }))).map((o) => {
+      const p = !!selEl && (selEl.img || '') === o.k;
+      return { label: o.label, pressed: p, bg: p ? on : off, fg: p ? onFg : offFg, pick: () => { if (s.selId) this.patchEl(s.selId, { img: o.k }); } };
+    });
+    const swatchItems = this.COLORS.map((c) => ({
+      hex: c.hex,
+      label: c.label,
+      border: selEl && selEl[colorKey] === c.hex ? '#F2B632' : '#B5A98F',
+      pick: () => { if (s.selId) this.patchEl(s.selId, { [colorKey]: c.hex }); }
+    }));
+
+    const presetItems = this.PRESET_ORDER.map((k) => {
+      const p = !!selEl && selEl.an.preset === k;
+      return {
+        label: this.AP[k].label, pressed: p, bg: p ? on : off, fg: p ? onFg : offFg,
+        pick: () => {
+          if (!s.selId) return;
+          const cur = this.curAn(s.selId);
+          this.patchAn(s.selId, Object.assign({}, this.AP[k], { delay: cur.delay, loop: cur.loop }));
+          this.restart({ mode: 'play' });
+        }
+      };
+    });
+
+    const easeItems = Object.keys(this.EASE).map((k) => {
+      const p = !!selEl && selEl.an.ease === k;
+      return { label: this.EASE_LABEL[k], pressed: p, bg: p ? on : off, fg: p ? onFg : offFg, pick: () => { if (s.selId) this.patchAn(s.selId, { ease: k }); } };
+    });
+
+    const loopItems = ['', 'ken', 'pulse', 'float', 'blink', 'marqDown', 'marqUp'].map((k) => {
+      const p = !!selEl && (selEl.an.loop || '') === k;
+      return { label: this.LOOP_LABEL[k], pressed: p, bg: p ? on : off, fg: p ? onFg : offFg, pick: () => { if (s.selId) this.patchAn(s.selId, { loop: k }); } };
+    });
+
+    const outItems = [['', 'Ninguna'], ['pop', 'Inversa del giro'], ['slide', 'Inversa de la izquierda'], ['zoom', 'Inversa del zoom'], ['fade', 'Fundido'], ['sink', 'Hundir'], ['right', 'A la derecha']].map((k) => {
+      const p = !!selEl && (selEl.an.out || '') === k[0];
+      return { label: k[1], pressed: p, bg: p ? on : off, fg: p ? onFg : offFg, pick: () => { if (s.selId) { this.patchAn(s.selId, { out: k[0] }); this.restart({ mode: 'play' }); } } };
+    });
+
+    let total = 1;
+    els.forEach((e) => { if (e.an.nm) total = Math.max(total, (e.an.delay || 0) + (e.an.dur || 0)); });
+    total = Math.ceil(total * 10) / 10;
+    const timelineRows = els.slice().reverse().map((e) => {
+      const hasAn = !!e.an.nm;
+      const left = hasAn ? ((e.an.delay || 0) / total) * 100 : 0;
+      const width = hasAn ? Math.max(2, ((e.an.dur || 0) / total) * 100) : 0;
+      return {
+        name: e.name,
+        left: left + '%',
+        width: width + '%',
+        bar: e.id === s.selId ? '#B8281F' : '#1E1B18',
+        pick: () => this.setState({ selId: e.id, fontOpen: false })
+      };
+    });
+
+    const tpls = [
+      { id: 'edicion', name: 'Edición limitada', desc: 'Título que golpea y 2 precios', glyph: 'NUEVO!', swBg: '#0B1320', swFg: '#FFFFFF' },
+      { id: 'carta', name: 'Burger de la carta', desc: 'Foto grande, pincelada y papas desenfocadas que asoman', glyph: 'HONEY', swBg: '#0B0B0B', swFg: '#139FD6' },
+      { id: 'martes', name: 'Martes y miércoles 20% off', desc: 'Tres burgers, título inclinado y 20% OFF', glyph: '20% OFF', swBg: '#0B0B0B', swFg: '#139FD6' },
+      { id: 'happy', name: 'Promo con pintas', desc: 'Título inclinado, dos pintas y oferta grande', glyph: '20%', swBg: '#0B0B0B', swFg: '#139FD6' },
+      { id: 'video', name: 'Video libre', desc: 'Un video a pantalla completa con animaciones encima', glyph: '▶', swBg: '#15181F', swFg: '#FFFFFF' },
+      { id: 'dia', name: 'Día de promo', desc: 'Banda negra con precio', glyph: 'IPA $2000', swBg: '#000000', swFg: '#FFFFFF' },
+      { id: 'trio', name: 'Línea con pincelada', desc: 'Pincelada y 3 precios', glyph: '3 X', swBg: '#139FD6', swFg: '#000000' },
+      { id: 'menu3', name: 'Menú en 3 bloques', desc: 'Media burger y texto, bloques de color', glyph: '3', swBg: '#0B5FA5', swFg: '#FFFFFF' },
+      { id: 'bacon', name: 'Columnas en movimiento', desc: 'Réplica de tu diseño Bacon Jam', glyph: 'JAM!', swBg: '#05070C', swFg: '#139FD6' },
+      { id: 'eco', name: 'Producto con eco', desc: 'Letra gigante y pila de títulos', glyph: 'C', swBg: '#139FD6', swFg: '#000000' },
+      { id: 'cortina', name: 'Cortina y título', desc: 'Letra gigante y título grande', glyph: 'C!', swBg: '#000000', swFg: '#139FD6' },
+      { id: 'blank', name: 'En blanco', desc: 'Empezar desde cero', glyph: '+', swBg: '#FFFFFF', swFg: '#000000' }
+    ];
+    const tplCards = tpls.map((t) => ({
+      name: t.name, desc: t.desc, glyph: t.glyph, swBg: t.swBg, swFg: t.swFg,
+      pick: () => {
+        this.setDoc(this.buildDoc(t.id));
+        if (this.cur().name === 'Pieza nueva') this.setPiece({ name: t.name });
+        this.restart({ selId: null, mode: 'play', tab: 'el' });
+      }
+    }));
+
+    const dayItems = ['L', 'M', 'X', 'J', 'V', 'S', 'D'].map((k) => {
+      const d = !!cp.days[k];
+      return { label: k, pressed: d, bg: d ? on : off, fg: d ? onFg : offFg, pick: () => this.setPiece({ days: Object.assign({}, cp.days, { [k]: !d }) }) };
+    });
+
+    const soldOut = !!cp.out;
+
+    let frameTf = 'scale(0.55)';
+    if (isEnvio) {
+      frameTf = isDer
+        ? 'translate(0px, 167px) rotate(-90deg) scale(0.309375)'
+        : 'translate(297px, 0px) rotate(90deg) scale(0.309375)';
+    }
+
+    return {
+      show: s.show,
+      els: view,
+      hasSel: hasSel,
+      noSel: !hasSel,
+      showSel: showSel,
+      sel: selBox,
+      sp: sp,
+      an: anView,
+      guide: s.guide,
+      frameTop: isVert ? '0px' : '180px',
+      frameH: isVert ? '528px' : '167px',
+      frameTf: frameTf,
+      onDown: (e) => this.onDown(e),
+      onMove: (e) => this.onMove(e),
+      onUp: (e) => this.onUp(e),
+
+      isEdit: s.mode === 'edit',
+      isPlay: s.mode === 'play',
+      edBg: s.mode === 'edit' ? on : off,
+      edFg: s.mode === 'edit' ? onFg : offFg,
+      plBg: s.mode === 'play' ? on : off,
+      plFg: s.mode === 'play' ? onFg : offFg,
+      setEdit: () => this.setState({ mode: 'edit' }),
+      setPlay: () => this.restart({ mode: 'play', selId: null }),
+      replay: () => this.restart({ mode: 'play' }),
+
+      isVert: isVert,
+      isEnvio: isEnvio,
+      vBg: isVert ? on : off,
+      vFg: isVert ? onFg : offFg,
+      eBg: isEnvio ? on : off,
+      eFg: isEnvio ? onFg : offFg,
+      setVert: () => this.setState({ view: 'vertical' }),
+      setEnvio: () => this.setState({ view: 'envio', selId: null }),
+      isDer: isDer,
+      isIzq: isIzq,
+      dBg: isDer ? on : off,
+      dFg: isDer ? onFg : offFg,
+      iBg: isIzq ? on : off,
+      iFg: isIzq ? onFg : offFg,
+      setDer: () => this.setState({ rot: 'der' }),
+      setIzq: () => this.setState({ rot: 'izq' }),
+
+      pieceRows: pieceRows,
+      groupItems: groupItems,
+      pcName: cp.name,
+      setPcName: (ev) => this.setPiece({ name: ev.target.value }),
+      pcOn: !!cp.on,
+      pcOnLabel: cp.on ? 'Se muestra' : 'Apagada',
+      pcOnBg: cp.on ? on : off,
+      pcOnFg: cp.on ? onFg : offFg,
+      togglePcOn: () => this.setPiece({ on: !cp.on }),
+      dupPiece: () => this.dupPiece(),
+      delPiece: () => this.delPiece(),
+      statusText: (s.status || '') + (s.dirty && !s.busy ? (s.status ? ' · ' : '') + 'Hay cambios sin publicar' : ''),
+      pubLabel: s.busy ? 'Un momento…' : 'Publicar en pantallas',
+      publish: () => this.publish(),
+      openToken: () => this.setState({ needToken: true }),
+      needToken: !!s.needToken,
+      tokDraft: s.tokDraft || '',
+      setTok: (e) => this.setState({ tokDraft: e.target.value }),
+      saveToken: () => this.saveToken(),
+      uploadImage: (e) => this.uploadImage(e),
+      uploadVideo: (e) => this.uploadVideo(e),
+      sIsVideo: !!selEl && selEl.kind === 'video',
+      undoDel: () => this.undoDel(),
+      hasUndo: !!s.undo,
+      undoLabel: s.undo ? 'Deshacer: recuperar «' + s.undo.piece.name + '»' : '',
+      pcDelLabel: s.confirmDel === (this.cur() || {}).id ? 'Tocá de nuevo para borrar' : 'Borrar pieza',
+      pcDelBg: s.confirmDel === (this.cur() || {}).id ? '#B8281F' : '#FFFFFF',
+      pcDelFg: s.confirmDel === (this.cur() || {}).id ? '#FFFFFF' : '#8A1D16',
+      pcUp: () => this.movePiece(-1),
+      pcDown: () => this.movePiece(1),
+      layerItems: layerItems,
+      addText: () => this.addEl('text'),
+      addImage: () => this.addEl('image'),
+      addShape: () => this.addEl('shape'),
+      addSmoke: () => this.addEl('smoke'),
+
+      tabEl: s.tab === 'el',
+      tabPromo: s.tab === 'promo',
+      tElLine: s.tab === 'el' ? '#B8281F' : 'transparent',
+      tPrLine: s.tab === 'promo' ? '#B8281F' : 'transparent',
+      setTabEl: () => this.setState({ tab: 'el' }),
+      setTabPromo: () => this.setState({ tab: 'promo', fontOpen: false }),
+
+      setName: (ev) => { if (s.selId) this.patchEl(s.selId, { name: ev.target.value }); },
+      setX: this.numSetter('x'),
+      setY: this.numSetter('y'),
+      sStretch: !selEl || selEl.kind !== 'image',
+      sSizePct: selEl ? Math.round(selEl.w / 5.4) : 100,
+      setSize: (ev) => {
+        const v = parseFloat(ev.target.value);
+        const id = s.selId;
+        const el = id ? this.els().find((x) => x.id === id) : null;
+        if (!el || isNaN(v) || v < 1) return;
+        const w = Math.round(v * 5.4);
+        this.patchEl(id, { w: w, h: Math.round(w * el.h / el.w) });
+      },
+      setW: (ev) => {
+        const v = parseFloat(ev.target.value);
+        const id = s.selId;
+        if (!id || isNaN(v) || v < 4) return;
+        const el = this.els().find((x) => x.id === id);
+        if (el && el.kind === 'image') this.patchEl(id, { w: Math.round(v), h: Math.round(v * el.h / el.w) });
+        else this.patchEl(id, { w: v });
+      },
+      setH: this.numSetter('h'),
+      setRot: this.numSetter('rot'),
+      setOp: (ev) => {
+        const v = parseFloat(ev.target.value);
+        if (s.selId && !isNaN(v)) this.patchEl(s.selId, { op: Math.min(1, Math.max(0, v / 100)) });
+      },
+      dupEl: () => {
+        if (!selEl) return;
+        const c = Object.assign({}, selEl, { id: this.nid(), name: selEl.name + ' copia', x: selEl.x + 30, y: selEl.y + 30, an: Object.assign({}, selEl.an) });
+        this.setState({ selId: c.id });
+        this.setDoc(els.concat([c]));
+      },
+      delEl: () => {
+        if (!selEl) return;
+        this.setState({ selId: null });
+        this.setDoc(els.filter((e) => e.id !== selEl.id));
+      },
+      toFront: () => {
+        if (!selEl) return;
+        this.setDoc(els.filter((e) => e.id !== selEl.id).concat([selEl]));
+      },
+      toBack: () => {
+        if (!selEl) return;
+        this.setDoc([selEl].concat(els.filter((e) => e.id !== selEl.id)));
+      },
+
+      sIsText: !!selEl && selEl.kind === 'text',
+      sIsImage: !!selEl && selEl.kind === 'image',
+      sIsShape: !!selEl && selEl.kind === 'shape',
+      sHasColor: !!selEl && selEl.kind !== 'image' && selEl.kind !== 'video',
+      setText: (ev) => { if (s.selId) this.patchEl(s.selId, { text: ev.target.value }); },
+      setFsz: this.numSetter('fsz'),
+      sKy: selEl && selEl.ky ? selEl.ky : 0,
+      sKx: selEl && selEl.kx ? selEl.kx : 0,
+      setKy: this.numSetter('ky'),
+      setKx: this.numSetter('kx'),
+      sBw: selEl && selEl.bw ? selEl.bw : 0,
+      setBw: this.numSetter('bw'),
+      fontLabel: curFont.label,
+      fontBtnFam: curFont.fam,
+      fontOpen: s.fontOpen,
+      toggleFont: () => this.setState({ fontOpen: !s.fontOpen }),
+      fontOpts: fontOpts,
+      alignItems: alignItems,
+      upPressed: upP,
+      upBg: upP ? on : off,
+      upFg: upP ? onFg : offFg,
+      toggleUpper: () => { if (selEl) this.patchEl(selEl.id, { upper: !selEl.upper }); },
+      dsPressed: dsP,
+      dsBg: dsP ? on : off,
+      dsFg: dsP ? onFg : offFg,
+      toggleDistress: () => { if (selEl) this.patchEl(selEl.id, { distress: !selEl.distress }); },
+      shapeItems: shapeItems,
+      swatchItems: swatchItems,
+      imgItems: imgItems,
+
+      presetItems: presetItems,
+      easeItems: easeItems,
+      loopItems: loopItems,
+      outItems: outItems,
+      setDur: this.anSetter('dur'),
+      setDelay: this.anSetter('delay'),
+      setAx: this.anSetter('ax'),
+      setAy: this.anSetter('ay'),
+      setAs: this.anSetter('as'),
+      setAr: this.anSetter('ar'),
+      setAo: this.anSetter('ao'),
+      timelineRows: timelineRows,
+      totalSecs: total,
+
+      tplCards: tplCards,
+      dayItems: dayItems,
+      from: cp.from,
+      to: cp.to,
+      setFrom: (ev) => this.setPiece({ from: ev.target.value }),
+      setTo: (ev) => this.setPiece({ to: ev.target.value }),
+      secs: cp.secs,
+      secsMinus: () => this.setPiece({ secs: Math.max(3, cp.secs - 1) }),
+      secsPlus: () => this.setPiece({ secs: Math.min(60, cp.secs + 1) }),
+      autoOn: cp.auto,
+      autoBg: cp.auto ? on : off,
+      autoFg: cp.auto ? onFg : offFg,
+      autoLabel: cp.auto ? 'Activado' : 'Desactivado',
+      toggleAuto: () => this.setPiece({ auto: !cp.auto }),
+      soldOut: soldOut,
+      soldLabel: soldOut ? 'Volver a mostrar esta pieza' : 'Marcar agotada ahora',
+      toggleSold: () => this.setPiece({ out: !soldOut })
+    };
+  }
+
+  /* ===== Guardado y publicación ===== */
+  componentDidMount() { this.boot(); }
+
+  async boot() {
+    if (!CBStore.token()) { this.setState({ needToken: true, status: '' }); return; }
+    this.setState({ busy: true, status: 'Cargando tu trabajo…' });
+    try {
+      const f = await CBStore.getJSON('admin-data.json');
+      let data = f ? f.json : null, fromDraft = false;
+      const draft = CBStore.loadDraft();
+      if (draft && draft.baseSha === (f ? f.sha : '') && JSON.stringify(draft.data) !== JSON.stringify(data)) { data = draft.data; fromDraft = true; }
+      this._baseSha = f ? f.sha : '';
+      if (data) this.applyData(data);
+      this.setState({ busy: false, needToken: false, dirty: fromDraft, status: fromDraft ? 'Recuperé tus cambios sin publicar' : (data ? 'Todo al día' : 'Primera vez: tocá Publicar para guardar') });
+    } catch (e) {
+      this.setState({ busy: false, status: 'No pude conectar: ' + e.message, needToken: e.status === 401 || e.status === 403 });
+    }
+  }
+
+  applyData(d) {
+    (d.userImgs || []).forEach((u) => { this.IMGS[u.key] = { label: u.label, blob: u.file, file: u.file }; });
+    let max = 0;
+    Object.keys(d.docs).forEach((k) => d.docs[k].forEach((e) => { const m = /^e(\d+)$/.exec(e.id); if (m) max = Math.max(max, +m[1]); }));
+    this._n = Math.max(this._n, max);
+    this.restart({ pieces: d.pieces, docs: d.docs, userImgs: d.userImgs || [], sel: d.pieces[0].id, selId: null });
+  }
+
+  adminData() {
+    const s = this.state;
+    return { v: 1, pieces: s.pieces, docs: s.docs, userImgs: s.userImgs || [] };
+  }
+
+  afterState(n) {
+    if (n && (n.pieces || n.docs || n.userImgs)) {
+      this.state.dirty = true;
+      clearTimeout(this._dt);
+      this._dt = setTimeout(() => CBStore.saveDraft({ baseSha: this._baseSha || '', data: this.adminData() }), 600);
+    }
+  }
+
+  playerJSON() {
+    const s = this.state;
+    const KEYS = ['kind', 'x', 'y', 'w', 'h', 'rot', 'op', 'text', 'font', 'fsz', 'color', 'align', 'upper', 'lh', 'fill', 'radius', 'shape', 'an', 'kx', 'ky', 'vid'];
+    const promos = s.pieces.map((p) => {
+      const els = [];
+      (s.docs[p.id] || []).forEach((e) => {
+        if (e.hidden) return;
+        const o = {};
+        KEYS.forEach((k) => { if (e[k] !== undefined) o[k] = e[k]; });
+        o.kx = e.kx || 0; o.ky = e.ky || 0;
+        if (e.kind === 'image') {
+          const im = e.img && this.IMGS[e.img];
+          if (!im) return;
+          o.src = im.file;
+        }
+        els.push(o);
+      });
+      const days = {};
+      ['L', 'M', 'X', 'J', 'V', 'S', 'D'].forEach((d) => { days[d] = p.days && p.days[d] ? 1 : 0; });
+      return { id: p.id, name: p.name, group: p.group, secs: p.secs, enabled: !!p.on, sched: { from: p.from, to: p.to, days: days }, els: els };
+    });
+    return { EASE: this.EASE, LOOP: this.LOOP, OUTK: this.OUTK, CLIP: this.CLIP, FONTS: this.FONTS, promos: promos };
+  }
+
+  estadoJSON() {
+    return { agotadas: this.state.pieces.filter((p) => p.out).map((p) => p.id) };
+  }
+
+  async publish() {
+    if (this.state.busy) return;
+    if (!CBStore.token()) { this.setState({ needToken: true }); return; }
+    this.setState({ busy: true, status: 'Publicando…' });
+    try {
+      const msg = 'Publicado desde el panel';
+      const r = await CBStore.putJSON('admin-data.json', this.adminData(), msg);
+      await CBStore.putJSON('promos.json', this.playerJSON(), msg);
+      await CBStore.putJSON('estado.json', this.estadoJSON(), msg);
+      this._baseSha = r.sha;
+      CBStore.clearDraft();
+      const d = new Date();
+      this.state.dirty = false;
+      this.setState({ busy: false, status: 'Publicado a las ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + '. Las pantallas lo toman en 1 o 2 minutos.' });
+    } catch (e) {
+      this.setState({ busy: false, status: 'No se pudo publicar: ' + e.message, needToken: e.status === 401 || e.status === 403 });
+    }
+  }
+
+  saveToken() {
+    const t = (this.state.tokDraft || '').trim();
+    if (!t) { this.setState({ status: 'Pegá la clave primero' }); return; }
+    CBStore.setToken(t);
+    this.setState({ tokDraft: '', needToken: false, status: '' });
+    this.boot();
+  }
+
+  slug(name) {
+    return (String(name).replace(/\.[^.]+$/, '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')) || 'archivo';
+  }
+
+  async uploadImage(e) {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    if (!CBStore.token()) { this.setState({ needToken: true }); return; }
+    this.setState({ busy: true, status: 'Subiendo foto…' });
+    try {
+      const up = await CBStore.imageToWebp(f, 1200);
+      const base = this.slug(f.name);
+      let key = 'u_' + base, file = 'media/' + base + '.' + up.ext, n = 2;
+      while (this.IMGS[key] || Object.keys(this.IMGS).some((k) => this.IMGS[k].file === file)) { key = 'u_' + base + '-' + n; file = 'media/' + base + '-' + n + '.' + up.ext; n++; }
+      await CBStore.putBinary(file, up.b64, 'Foto nueva: ' + base);
+      this.IMGS[key] = { label: base, blob: up.dataUrl, file: file };
+      const sel = this.state.selId;
+      this.setState({ userImgs: (this.state.userImgs || []).concat([{ key: key, label: base, file: file }]), busy: false, status: 'Foto subida: ' + base });
+      const el = sel && this.els().find((x) => x.id === sel);
+      if (el && el.kind === 'image') this.patchEl(sel, { img: key });
+    } catch (err) {
+      this.setState({ busy: false, status: 'No se pudo subir la foto: ' + err.message, needToken: err.status === 401 || err.status === 403 });
+    }
+  }
+
+  async uploadVideo(e) {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    if (f.size > 50 * 1024 * 1024) { this.setState({ status: 'El video pesa más de 50 MB. Comprimilo y probá de nuevo.' }); return; }
+    if (!CBStore.token()) { this.setState({ needToken: true }); return; }
+    const id = this.state.selId;
+    this.setState({ busy: true, status: 'Subiendo video…' });
+    try {
+      const ext = (/\.(mp4|webm|mov)$/i.exec(f.name) || [0, 'mp4'])[1].toLowerCase();
+      const file = 'media/video-' + this.slug(f.name) + '-' + Date.now().toString(36) + '.' + ext;
+      const b64 = await CBStore.fileToB64(f);
+      await CBStore.putBinary(file, b64, 'Video nuevo');
+      this._local = this._local || {};
+      this._local[file] = URL.createObjectURL(f);
+      this.setState({ busy: false, status: 'Video subido' });
+      if (id) this.patchEl(id, { vid: file });
+    } catch (err) {
+      this.setState({ busy: false, status: 'No se pudo subir el video: ' + err.message, needToken: err.status === 401 || err.status === 403 });
+    }
+  }
+}
+DCLite.mount(document.getElementById('app'), Component, "\n<div style=\"position: relative; width: 100%; min-width: 1180px; height: 100vh; min-height: 760px; box-sizing: border-box; display: flex; flex-direction: column; background: #F6F1E7; color: #1E1B18; font-family: Inter, system-ui, sans-serif; overflow: hidden\">\n\n\n<sc-if value=\"{{ needToken }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 50; background: rgba(30, 27, 24, 0.94); display: flex; align-items: center; justify-content: center; padding: 24px\">\n<div style=\"width: 560px; max-width: 100%; box-sizing: border-box; padding: 28px; border-radius: 14px; background: #F6F1E7; color: #1E1B18; display: flex; flex-direction: column; gap: 12px\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 700; font-size: 22px\">Conectar con GitHub<\/div>\n<div style=\"font-size: 14px; line-height: 1.5\">Una sola vez. Con esta clave el panel publica en tu repositorio y las pantallas se actualizan solas. Se guarda \u00fanicamente en este navegador.<\/div>\n<div style=\"font-size: 14px; line-height: 1.6\">1. Entr\u00e1 a <b>github.com/settings/personal-access-tokens/new<\/b><br>2. Nombre: Panel Cabo Blanco. Vencimiento: 1 a\u00f1o.<br>3. Repository access: <b>Only select repositories<\/b> y eleg\u00ed <b>cabo-blanco-pantallas<\/b>.<br>4. Repository permissions: <b>Contents: Read and write<\/b>.<br>5. <b>Generate token<\/b>, copiala y pegala ac\u00e1 abajo.<\/div>\n<label for=\"tok\" style=\"font-size: 12px; font-weight: 600\">Clave de GitHub<\/label>\n<input id=\"tok\" type=\"password\" value=\"{{ tokDraft }}\" onChange=\"{{ setTok }}\" style=\"box-sizing: border-box; width: 100%; height: 44px; padding: 0 10px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; font-size: 14px\">\n<div style=\"font-size: 13px; color: #8A1D16; min-height: 18px\">{{ statusText }}<\/div>\n<button type=\"button\" onClick=\"{{ saveToken }}\" style=\"height: 44px; border: none; border-radius: 8px; background: #1E1B18; color: #FBF6EC; font-size: 15px; font-weight: 600\">Guardar y entrar<\/button>\n<\/div>\n<\/div>\n<\/sc-if>\n<svg width=\"0\" height=\"0\" aria-hidden=\"true\" style=\"position: absolute\">\n<filter id=\"cbDistress\" x=\"-5%\" y=\"-5%\" width=\"110%\" height=\"110%\">\n<feTurbulence type=\"fractalNoise\" baseFrequency=\"0.85\" numOctaves=\"2\" seed=\"7\" result=\"n\"><\/feTurbulence>\n<feColorMatrix in=\"n\" type=\"matrix\" values=\"0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  9 0 0 0 -3.5\" result=\"holes\"><\/feColorMatrix>\n<feComposite in=\"SourceGraphic\" in2=\"holes\" operator=\"in\"><\/feComposite>\n<\/filter>\n<filter id=\"cbLuma\" color-interpolation-filters=\"sRGB\">\n<feColorMatrix type=\"matrix\" values=\"0 0 0 0 0.92  0 0 0 0 0.94  0 0 0 0 0.93  0.6 0.6 0.6 0 0\"><\/feColorMatrix>\n<\/filter>\n<\/svg>\n\n<div style=\"height: 56px; flex: none; box-sizing: border-box; padding: 0 24px; background: #1E1B18; color: #FBF6EC; display: flex; align-items: center; justify-content: space-between\">\n<div style=\"display: flex; align-items: center; gap: 16px\">\n<span style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 700; font-size: 18px\">Cabo Blanco<\/span>\n<span style=\"width: 1px; height: 20px; background: #6B635A\"><\/span>\n<h1 style=\"margin: 0; font-size: 15px; font-weight: 500\">Contenido de las pantallas<\/h1>\n<\/div>\n<div style=\"display: flex; align-items: center; gap: 12px\">\n<span style=\"font-size: 13px; color: #D9CFBC; max-width: 380px; text-align: right; line-height: 1.25\">{{ statusText }}<\/span>\n<button type=\"button\" onClick=\"{{ openToken }}\" style=\"height: 44px; padding: 0 14px; border: 1px solid #6B635A; border-radius: 8px; background: transparent; color: #FBF6EC; font-size: 13px; font-weight: 600\">Clave<\/button>\n<button type=\"button\" onClick=\"{{ publish }}\" style=\"height: 44px; padding: 0 20px; border: none; border-radius: 8px; background: #F2B632; color: #1E1B18; font-size: 15px; font-weight: 600\">{{ pubLabel }}<\/button>\n<\/div>\n<\/div>\n\n<div style=\"flex: 1; min-height: 0; display: flex\">\n\n<div style=\"width: 200px; flex: none; box-sizing: border-box; border-right: 1px solid #E2D9C8; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-height: 0\">\n<div style=\"flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 15px\">Elementos<\/div>\n<div style=\"display: flex; gap: 4px\">\n<button type=\"button\" onClick=\"{{ addText }}\" style=\"flex: 1; min-width: 0; height: 44px; padding: 0; border: 1px solid #1E1B18; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 12px; font-weight: 600\">+ Texto<\/button>\n<button type=\"button\" onClick=\"{{ addImage }}\" style=\"flex: 1; min-width: 0; height: 44px; padding: 0; border: 1px solid #1E1B18; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 12px; font-weight: 600\">+ Imagen<\/button>\n<button type=\"button\" onClick=\"{{ addShape }}\" style=\"flex: 1; min-width: 0; height: 44px; padding: 0; border: 1px solid #1E1B18; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 12px; font-weight: 600\">+ Forma<\/button>\n<\/div>\n<button type=\"button\" onClick=\"{{ addSmoke }}\" style=\"height: 40px; padding: 0; border: 1px solid #1E1B18; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 12px; font-weight: 600\">+ Humo animado<\/button>\n<div style=\"flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 4px\">\n<sc-for list=\"{{layerItems}}\" as=\"l\" hint-placeholder-count=\"8\">\n<div style=\"display: flex; gap: 4px; flex: none\">\n<button type=\"button\" aria-label=\"Mostrar u ocultar\" aria-pressed=\"{{ l.visible }}\" onClick=\"{{ l.toggle }}\" style=\"flex: none; width: 40px; height: 40px; padding: 0; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 14px\">{{l.eye}}<\/button>\n<button type=\"button\" onClick=\"{{ l.pick }}\" style=\"flex: 1; min-width: 0; height: 40px; padding: 0 8px; border-radius: 8px; text-align: left; font-size: 13px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border: 2px solid {{l.border}}; background: {{l.bg}}; color: #1E1B18\">{{l.name}}<\/button>\n<\/div>\n<\/sc-for>\n<\/div>\n<\/div>\n<\/div>\n\n<div style=\"width: 345px; flex: none; box-sizing: border-box; border-right: 1px solid #E2D9C8; padding: 24px; display: flex; flex-direction: column; gap: 10px\">\n<div style=\"display: flex; gap: 8px\">\n<button type=\"button\" aria-pressed=\"{{ isEdit }}\" onClick=\"{{ setEdit }}\" style=\"flex: 1; min-width: 0; height: 44px; padding: 0 8px; border-radius: 8px; border: 1px solid #1E1B18; font-size: 13px; font-weight: 600; background: {{edBg}}; color: {{edFg}}\">Editar<\/button>\n<button type=\"button\" aria-pressed=\"{{ isPlay }}\" onClick=\"{{ setPlay }}\" style=\"flex: 1; min-width: 0; height: 44px; padding: 0 8px; border-radius: 8px; border: 1px solid #1E1B18; font-size: 13px; font-weight: 600; background: {{plBg}}; color: {{plFg}}\">Reproducir<\/button>\n<\/div>\n\n<div style=\"position: relative; width: 297px; height: 528px; flex: none; border-radius: 12px; background: #DCD2BF; overflow: hidden; touch-action: none; user-select: none\" onPointerDown=\"{{ onDown }}\" onPointerMove=\"{{ onMove }}\" onPointerUp=\"{{ onUp }}\" onPointerCancel=\"{{ onUp }}\">\n<div style=\"position: absolute; left: 0; width: 297px; overflow: hidden; background: #000000; top: {{frameTop}}; height: {{frameH}}\">\n<div style=\"position: absolute; left: 0; top: 0; width: 540px; height: 960px; transform-origin: 0 0; transform: {{frameTf}}\">\n\n<sc-if value=\"{{ show }}\" hint-placeholder-val=\"{{ true }}\">\n<div style=\"position: absolute; inset: 0\">\n<sc-for list=\"{{els}}\" as=\"e\" hint-placeholder-count=\"6\">\n<div data-el=\"{{e.id}}\" style=\"position: absolute; left: {{e.x}}px; top: {{e.y}}px; width: {{e.w}}px; height: {{e.h}}px; transform: rotate({{e.rot}}deg) skewX({{e.kx}}deg) skewY({{e.ky}}deg); opacity: {{e.op}}\">\n<div class=\"cb-anim\" style=\"width: 100%; height: 100%; {{e.inStyle}}\">\n<div class=\"cb-anim\" style=\"width: 100%; height: 100%; {{e.loopStyle}}\">\n\n<sc-if value=\"{{ e.isText }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"width: 100%; height: 100%; display: flex; align-items: center\">\n<div style=\"width: 100%; text-align: {{e.align}}; font-family: {{e.ff}}; font-weight: {{e.fw}}; font-size: {{e.fsz}}px; line-height: {{e.lh}}; color: {{e.color}}; text-transform: {{e.tt}}; white-space: pre-line; filter: {{e.filter}}; text-shadow: {{e.tshadow}}\">{{e.text}}<\/div>\n<\/div>\n<\/sc-if>\n\n<sc-if value=\"{{ e.isPic }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"width: 100%; height: 100%; background-image: url({{e.isrc}}); background-size: contain; background-position: center; background-repeat: no-repeat\"><\/div>\n<\/sc-if>\n\n<sc-if value=\"{{ e.isImage }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"width: 100%; height: 100%; box-sizing: border-box; display: flex; align-items: center; justify-content: center; text-align: center; font-family: Inter, system-ui, sans-serif; font-size: 22px; color: #FFFFFF; border: 3px dashed rgba(255, 255, 255, 0.35); border-radius: {{e.radius}}px; background: {{e.fill}}\">{{e.label}}<\/div>\n<\/sc-if>\n\n<sc-if value=\"{{ e.isSmoke }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"position: relative; width: 100%; height: 100%\">\n<sc-if value=\"{{ e.smokeVideo }}\" hint-placeholder-val=\"{{ false }}\">\n<video src=\"{{e.vsrc}}\" autoplay loop muted playsinline style=\"position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; filter: url(#cbLuma); -webkit-mask-image: linear-gradient(to top, transparent 0%, transparent 26%, #000 48%, #000 70%, transparent 100%); mask-image: linear-gradient(to top, transparent 0%, transparent 26%, #000 48%, #000 70%, transparent 100%); pointer-events: none\"><\/video>\n<\/sc-if>\n<div style=\"{{e.sm1}}\"><\/div>\n<div style=\"{{e.sm2}}\"><\/div>\n<div style=\"{{e.sm3}}\"><\/div>\n<div style=\"{{e.sm4}}\"><\/div>\n<div style=\"{{e.sm5}}\"><\/div>\n<\/div>\n<\/sc-if>\n\n<sc-if value=\"{{ e.isVid }}\" hint-placeholder-val=\"{{ false }}\">\n<video src=\"{{e.vsrc}}\" autoplay loop muted playsinline style=\"width: 100%; height: 100%; object-fit: cover\"><\/video>\n<\/sc-if>\n\n<sc-if value=\"{{ e.isVidPh }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"width: 100%; height: 100%; box-sizing: border-box; display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px; background: #15181F; color: #8C93A3; font-family: Inter, system-ui, sans-serif; font-size: 22px; line-height: 1.4\">Video libre<br>Eleg\u00ed este elemento y sub\u00ed el video desde el panel de la derecha<\/div>\n<\/sc-if>\n\n<sc-if value=\"{{ e.isShape }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"width: 100%; height: 100%; background: {{e.fill}}; clip-path: {{e.clip}}\"><\/div>\n<\/sc-if>\n\n<\/div>\n<\/div>\n<\/div>\n<\/sc-for>\n<\/div>\n<\/sc-if>\n\n<sc-if value=\"{{ guide }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"position: absolute; left: 269px; top: 0; width: 2px; height: 960px; background: #00D1FF; pointer-events: none\"><\/div>\n<\/sc-if>\n\n<sc-if value=\"{{ showSel }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"position: absolute; left: {{sel.x}}px; top: {{sel.y}}px; width: {{sel.w}}px; height: {{sel.h}}px; transform: rotate({{sel.rot}}deg) skewX({{sel.kx}}deg) skewY({{sel.ky}}deg); box-sizing: border-box; border: 3px solid #F2B632; pointer-events: none\">\n<div data-handle=\"rot\" style=\"position: absolute; left: 50%; top: -52px; width: 28px; height: 28px; margin-left: -14px; box-sizing: border-box; border-radius: 50%; background: #FFFFFF; border: 4px solid #F2B632; pointer-events: auto; cursor: grab\"><\/div>\n<sc-if value=\"{{ sIsText }}\" hint-placeholder-val=\"{{ false }}\">\n<div data-handle=\"skY\" title=\"Inclinar: subir o bajar este lado\" style=\"position: absolute; right: -17px; top: 14%; width: 28px; height: 28px; box-sizing: border-box; border-radius: 50%; background: #F2B632; border: 4px solid #FFFFFF; pointer-events: auto; cursor: ns-resize\"><\/div>\n<div data-handle=\"skX\" title=\"Inclinar: mover este lado a izquierda o derecha\" style=\"position: absolute; top: -17px; left: 14%; width: 28px; height: 28px; box-sizing: border-box; border-radius: 50%; background: #F2B632; border: 4px solid #FFFFFF; pointer-events: auto; cursor: ew-resize\"><\/div>\n<\/sc-if>\n<sc-if value=\"{{ sStretch }}\" hint-placeholder-val=\"{{ true }}\"><div data-handle=\"r\" style=\"position: absolute; right: -17px; top: 50%; width: 28px; height: 28px; margin-top: -14px; box-sizing: border-box; background: #FFFFFF; border: 4px solid #F2B632; pointer-events: auto; cursor: ew-resize\"><\/div><\/sc-if>\n<sc-if value=\"{{ sStretch }}\" hint-placeholder-val=\"{{ true }}\"><div data-handle=\"b\" style=\"position: absolute; bottom: -17px; left: 50%; width: 28px; height: 28px; margin-left: -14px; box-sizing: border-box; background: #FFFFFF; border: 4px solid #F2B632; pointer-events: auto; cursor: ns-resize\"><\/div><\/sc-if>\n<div data-handle=\"br\" style=\"position: absolute; right: -19px; bottom: -19px; width: 32px; height: 32px; box-sizing: border-box; background: #F2B632; border: 4px solid #FFFFFF; pointer-events: auto; cursor: nwse-resize\"><\/div>\n<\/div>\n<\/sc-if>\n\n<\/div>\n<\/div>\n\n<sc-if value=\"{{ isEnvio }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"position: absolute; left: 16px; right: 16px; bottom: 20px; text-align: center; font-size: 13px; line-height: 1.4; color: #1E1B18\">As\u00ed llega al televisor: horizontal. Al estar girado, se ve vertical.<\/div>\n<\/sc-if>\n<\/div>\n\n<div style=\"display: flex; gap: 8px\">\n<button type=\"button\" aria-pressed=\"{{ isVert }}\" onClick=\"{{ setVert }}\" style=\"flex: 1; min-width: 0; height: 44px; padding: 0 8px; border-radius: 8px; border: 1px solid #1E1B18; font-size: 13px; font-weight: 600; background: {{vBg}}; color: {{vFg}}\">Vertical<\/button>\n<button type=\"button\" aria-pressed=\"{{ isEnvio }}\" onClick=\"{{ setEnvio }}\" style=\"flex: 1; min-width: 0; height: 44px; padding: 0 8px; border-radius: 8px; border: 1px solid #1E1B18; font-size: 13px; font-weight: 600; background: {{eBg}}; color: {{eFg}}\">Como se env\u00eda<\/button>\n<\/div>\n<\/div>\n\n<div style=\"flex: 1; min-width: 0; display: flex; flex-direction: column\">\n\n<div style=\"flex: none; display: flex; border-bottom: 1px solid #E2D9C8\">\n<button type=\"button\" aria-pressed=\"{{ tabEl }}\" onClick=\"{{ setTabEl }}\" style=\"flex: 1; height: 48px; border: none; border-bottom: 3px solid {{tElLine}}; background: transparent; color: #1E1B18; font-size: 14px; font-weight: 600\">Elemento y animaci\u00f3n<\/button>\n<button type=\"button\" aria-pressed=\"{{ tabPromo }}\" onClick=\"{{ setTabPromo }}\" style=\"flex: 1; height: 48px; border: none; border-bottom: 3px solid {{tPrLine}}; background: transparent; color: #1E1B18; font-size: 14px; font-weight: 600\">Pieza<\/button>\n<\/div>\n\n<sc-if value=\"{{ tabEl }}\" hint-placeholder-val=\"{{ true }}\">\n<div style=\"flex: 1; min-height: 0; box-sizing: border-box; padding: 16px 20px; display: flex; gap: 16px\">\n\n<div style=\"flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding-right: 4px\">\n<sc-if value=\"{{ hasSel }}\" hint-placeholder-val=\"{{ true }}\">\n<div style=\"display: flex; flex-direction: column; gap: 14px\">\n\n<div style=\"display: flex; gap: 6px; align-items: flex-end\">\n<div style=\"flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px\">\n<label for=\"p-name\" style=\"font-size: 13px; font-weight: 600\">Nombre del elemento<\/label>\n<input id=\"p-name\" type=\"text\" value=\"{{sp.name}}\" onChange=\"{{ setName }}\" style=\"box-sizing: border-box; width: 100%; height: 44px; padding: 0 10px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 14px; font-family: Inter, system-ui, sans-serif\">\n<\/div>\n<button type=\"button\" onClick=\"{{ dupEl }}\" style=\"flex: none; height: 44px; padding: 0 10px; border: 1px solid #1E1B18; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 13px; font-weight: 600\">Copiar<\/button>\n<button type=\"button\" onClick=\"{{ delEl }}\" style=\"flex: none; height: 44px; padding: 0 10px; border: 1px solid #B8281F; border-radius: 8px; background: #FFFFFF; color: #8A1D16; font-size: 13px; font-weight: 600\">Borrar<\/button>\n<\/div>\n\n<div style=\"display: flex; flex-direction: column; gap: 6px\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 14px\">Posici\u00f3n y tama\u00f1o<\/div>\n<div style=\"display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px\">\n<div style=\"display: flex; flex-direction: column; gap: 2px\"><label for=\"p-x\" style=\"font-size: 12px; font-weight: 600\">X<\/label><input id=\"p-x\" type=\"number\" value=\"{{sp.x}}\" onChange=\"{{ setX }}\" style=\"box-sizing: border-box; width: 100%; height: 40px; padding: 0 8px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 14px; font-family: Inter, system-ui, sans-serif\"><\/div>\n<div style=\"display: flex; flex-direction: column; gap: 2px\"><label for=\"p-y\" style=\"font-size: 12px; font-weight: 600\">Y<\/label><input id=\"p-y\" type=\"number\" value=\"{{sp.y}}\" onChange=\"{{ setY }}\" style=\"box-sizing: border-box; width: 100%; height: 40px; padding: 0 8px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 14px; font-family: Inter, system-ui, sans-serif\"><\/div>\n<div style=\"display: flex; flex-direction: column; gap: 2px\"><label for=\"p-rot\" style=\"font-size: 12px; font-weight: 600\">Giro (\u00b0)<\/label><input id=\"p-rot\" type=\"number\" value=\"{{sp.rot}}\" onChange=\"{{ setRot }}\" style=\"box-sizing: border-box; width: 100%; height: 40px; padding: 0 8px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 14px; font-family: Inter, system-ui, sans-serif\"><\/div>\n<sc-if value=\"{{ sStretch }}\" hint-placeholder-val=\"{{ true }}\"><div style=\"display: flex; flex-direction: column; gap: 2px\"><label for=\"p-w\" style=\"font-size: 12px; font-weight: 600\">Ancho<\/label><input id=\"p-w\" type=\"number\" value=\"{{sp.w}}\" onChange=\"{{ setW }}\" style=\"box-sizing: border-box; width: 100%; height: 40px; padding: 0 8px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 14px; font-family: Inter, system-ui, sans-serif\"><\/div><\/sc-if><sc-if value=\"{{ sIsImage }}\" hint-placeholder-val=\"{{ false }}\"><div style=\"display: flex; flex-direction: column; gap: 2px; grid-column: 1 / -1\"><label for=\"p-size\" style=\"font-size: 12px; font-weight: 600\">Tama\u00f1o: {{ sSizePct }}%<\/label><input id=\"p-size\" type=\"range\" min=\"5\" max=\"200\" step=\"1\" value=\"{{ sSizePct }}\" onChange=\"{{ setSize }}\" style=\"width: 100%; height: 32px\"><\/div><\/sc-if>\n<sc-if value=\"{{ sStretch }}\" hint-placeholder-val=\"{{ true }}\"><div style=\"display: flex; flex-direction: column; gap: 2px\"><label for=\"p-h\" style=\"font-size: 12px; font-weight: 600\">Alto<\/label><input id=\"p-h\" type=\"number\" value=\"{{sp.h}}\" onChange=\"{{ setH }}\" style=\"box-sizing: border-box; width: 100%; height: 40px; padding: 0 8px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 14px; font-family: Inter, system-ui, sans-serif\"><\/div><\/sc-if>\n<div style=\"display: flex; flex-direction: column; gap: 2px\"><label for=\"p-op\" style=\"font-size: 12px; font-weight: 600\">Opacidad %<\/label><input id=\"p-op\" type=\"number\" value=\"{{sp.opPct}}\" onChange=\"{{ setOp }}\" style=\"box-sizing: border-box; width: 100%; height: 40px; padding: 0 8px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 14px; font-family: Inter, system-ui, sans-serif\"><\/div>\n<\/div>\n<div style=\"display: flex; gap: 6px\">\n<button type=\"button\" onClick=\"{{ toFront }}\" style=\"flex: 1; height: 40px; border: 1px solid #1E1B18; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 13px; font-weight: 600\">Traer al frente<\/button>\n<button type=\"button\" onClick=\"{{ toBack }}\" style=\"flex: 1; height: 40px; border: 1px solid #1E1B18; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 13px; font-weight: 600\">Enviar atr\u00e1s<\/button>\n<\/div>\n<\/div>\n\n<sc-if value=\"{{ sIsText }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"display: flex; flex-direction: column; gap: 8px\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 14px\">Texto<\/div>\n<label for=\"p-text\" style=\"font-size: 12px; font-weight: 600\">Contenido<\/label>\n<textarea id=\"p-text\" value=\"{{sp.text}}\" onChange=\"{{ setText }}\" style=\"box-sizing: border-box; width: 100%; height: 72px; padding: 8px 10px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 14px; line-height: 1.3; resize: none; font-family: Inter, system-ui, sans-serif\"><\/textarea>\n<div style=\"display: flex; flex-direction: column; gap: 2px\"><label for=\"p-ky\" style=\"font-size: 12px; font-weight: 600\">Inclinar lado (subir / bajar): {{ sKy }}\u00b0<\/label><input id=\"p-ky\" type=\"range\" min=\"-45\" max=\"45\" step=\"1\" value=\"{{ sKy }}\" onChange=\"{{ setKy }}\" style=\"width: 100%; height: 32px\"><\/div>\n<div style=\"display: flex; flex-direction: column; gap: 2px\"><label for=\"p-kx\" style=\"font-size: 12px; font-weight: 600\">Cursiva (inclinar arriba / abajo): {{ sKx }}\u00b0<\/label><input id=\"p-kx\" type=\"range\" min=\"-45\" max=\"45\" step=\"1\" value=\"{{ sKx }}\" onChange=\"{{ setKx }}\" style=\"width: 100%; height: 32px\"><\/div>\n<div style=\"position: relative; display: flex; flex-direction: column; gap: 4px\">\n<span style=\"font-size: 12px; font-weight: 600\">Fuente<\/span>\n<button type=\"button\" aria-expanded=\"{{ fontOpen }}\" onClick=\"{{ toggleFont }}\" style=\"height: 44px; padding: 0 12px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 16px; display: flex; align-items: center; justify-content: space-between; text-align: left; font-family: {{fontBtnFam}}\"><span>{{fontLabel}}<\/span><span aria-hidden=\"true\">\u25be<\/span><\/button>\n<sc-if value=\"{{ fontOpen }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"position: absolute; left: 0; right: 0; top: 70px; max-height: 240px; overflow-y: auto; background: #FFFFFF; border: 1px solid #1E1B18; border-radius: 10px; z-index: 5\">\n<sc-for list=\"{{fontOpts}}\" as=\"o\" hint-placeholder-count=\"12\">\n<button type=\"button\" onClick=\"{{ o.pick }}\" style=\"display: block; width: 100%; box-sizing: border-box; height: 44px; padding: 0 12px; text-align: left; border: none; border-bottom: 1px solid #E2D9C8; font-size: 18px; background: {{o.bg}}; color: #1E1B18; font-family: {{o.fam}}\">{{o.label}}<\/button>\n<\/sc-for>\n<\/div>\n<\/sc-if>\n<\/div>\n<div style=\"display: flex; gap: 8px; align-items: flex-end\">\n<div style=\"flex: none; width: 90px; display: flex; flex-direction: column; gap: 2px\"><label for=\"p-fsz\" style=\"font-size: 12px; font-weight: 600\">Tama\u00f1o<\/label><input id=\"p-fsz\" type=\"number\" value=\"{{sp.fsz}}\" onChange=\"{{ setFsz }}\" style=\"box-sizing: border-box; width: 100%; height: 40px; padding: 0 8px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 14px; font-family: Inter, system-ui, sans-serif\"><\/div>\n<div style=\"flex: 1; display: flex; gap: 4px\">\n<sc-for list=\"{{alignItems}}\" as=\"a\" hint-placeholder-count=\"3\">\n<button type=\"button\" aria-pressed=\"{{ a.pressed }}\" onClick=\"{{ a.pick }}\" style=\"flex: 1; min-width: 0; height: 40px; padding: 0; border-radius: 8px; border: 1px solid #1E1B18; font-size: 12px; font-weight: 600; background: {{a.bg}}; color: {{a.fg}}\">{{a.label}}<\/button>\n<\/sc-for>\n<\/div>\n<\/div>\n<div style=\"display: flex; gap: 6px\">\n<button type=\"button\" aria-pressed=\"{{ upPressed }}\" onClick=\"{{ toggleUpper }}\" style=\"flex: 1; height: 40px; border-radius: 8px; border: 1px solid #1E1B18; font-size: 13px; font-weight: 600; background: {{upBg}}; color: {{upFg}}\">MAY\u00daSCULAS<\/button>\n<\/div>\n<\/div>\n<\/sc-if>\n\n<sc-if value=\"{{ sIsShape }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"display: flex; flex-direction: column; gap: 8px\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 14px\">Forma<\/div>\n<div style=\"display: flex; gap: 4px\">\n<sc-for list=\"{{shapeItems}}\" as=\"h\" hint-placeholder-count=\"3\">\n<button type=\"button\" aria-pressed=\"{{ h.pressed }}\" onClick=\"{{ h.pick }}\" style=\"flex: 1; min-width: 0; height: 40px; padding: 0; border-radius: 8px; border: 1px solid #1E1B18; font-size: 12px; font-weight: 600; background: {{h.bg}}; color: {{h.fg}}\">{{h.label}}<\/button>\n<\/sc-for>\n<\/div>\n<\/div>\n<\/sc-if>\n\n<sc-if value=\"{{ sIsVideo }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"display: flex; flex-direction: column; gap: 8px\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 14px\">Video<\/div>\n<label for=\"up-vid\" style=\"font-size: 12px; font-weight: 600\">Subir un video (hasta 50 MB, mp4)<\/label>\n<input id=\"up-vid\" type=\"file\" accept=\"video/*\" onChange=\"{{ uploadVideo }}\" style=\"font-size: 13px\">\n<\/div>\n<\/sc-if>\n\n<sc-if value=\"{{ sIsImage }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"display: flex; flex-direction: column; gap: 8px\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 14px\">Imagen<\/div>\n<div style=\"display: flex; gap: 6px; flex-wrap: wrap\">\n<sc-for list=\"{{imgItems}}\" as=\"im\" hint-placeholder-count=\"6\">\n<button type=\"button\" aria-pressed=\"{{ im.pressed }}\" onClick=\"{{ im.pick }}\" style=\"height: 40px; padding: 0 12px; border-radius: 8px; border: 1px solid #1E1B18; font-size: 13px; font-weight: 600; background: {{im.bg}}; color: {{im.fg}}\">{{im.label}}<\/button>\n<\/sc-for>\n<\/div>\n<label for=\"up-img\" style=\"font-size: 12px; font-weight: 600\">Subir una foto nueva (PNG sin fondo)<\/label>\n<input id=\"up-img\" type=\"file\" accept=\"image/*\" onChange=\"{{ uploadImage }}\" style=\"font-size: 13px\">\n<\/div>\n<\/sc-if>\n\n<sc-if value=\"{{ sHasColor }}\" hint-placeholder-val=\"{{ true }}\">\n<div style=\"display: flex; flex-direction: column; gap: 6px\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 14px\">Color<\/div>\n<div style=\"display: flex; gap: 6px; flex-wrap: wrap\">\n<sc-for list=\"{{swatchItems}}\" as=\"c\" hint-placeholder-count=\"6\">\n<button type=\"button\" aria-label=\"{{ c.label }}\" onClick=\"{{ c.pick }}\" style=\"width: 40px; height: 40px; padding: 0; border-radius: 8px; background: {{c.hex}}; border: 3px solid {{c.border}}\"><\/button>\n<\/sc-for>\n<\/div>\n<\/div>\n<\/sc-if>\n\n<\/div>\n<\/sc-if>\n\n<sc-if value=\"{{ noSel }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"padding: 16px; border: 2px dashed #B5A98F; border-radius: 10px; font-size: 14px; line-height: 1.4; color: #5E574E\">Toc\u00e1 un elemento en la pantalla o en la lista para moverlo, escalarlo y cambiar su animaci\u00f3n.<\/div>\n<\/sc-if>\n<\/div>\n\n<div style=\"flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding-right: 4px\">\n<sc-if value=\"{{ hasSel }}\" hint-placeholder-val=\"{{ true }}\">\n<div style=\"display: flex; flex-direction: column; gap: 14px\">\n\n<div style=\"display: flex; flex-direction: column; gap: 6px\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 14px\">Animaci\u00f3n de entrada<\/div>\n<div style=\"display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px\">\n<sc-for list=\"{{presetItems}}\" as=\"r\" hint-placeholder-count=\"10\">\n<button type=\"button\" aria-pressed=\"{{ r.pressed }}\" onClick=\"{{ r.pick }}\" style=\"min-width: 0; height: 40px; padding: 0 4px; border-radius: 8px; border: 1px solid #1E1B18; font-size: 12px; font-weight: 600; background: {{r.bg}}; color: {{r.fg}}\">{{r.label}}<\/button>\n<\/sc-for>\n<\/div>\n<button type=\"button\" onClick=\"{{ replay }}\" style=\"height: 44px; border: 1px solid #1E1B18; border-radius: 8px; background: #F2B632; color: #1E1B18; font-size: 14px; font-weight: 600\">Ver la animaci\u00f3n<\/button>\n<\/div>\n\n<div style=\"display: flex; flex-direction: column; gap: 8px\">\n<div style=\"display: flex; flex-direction: column; gap: 2px\">\n<label for=\"a-dur\" style=\"font-size: 12px; font-weight: 600\">Duraci\u00f3n: {{an.dur}} s<\/label>\n<input id=\"a-dur\" type=\"range\" min=\"0.1\" max=\"3\" step=\"0.05\" value=\"{{an.dur}}\" onChange=\"{{ setDur }}\" style=\"width: 100%; height: 32px\">\n<\/div>\n<div style=\"display: flex; flex-direction: column; gap: 2px\">\n<label for=\"a-delay\" style=\"font-size: 12px; font-weight: 600\">Retraso: {{an.delay}} s<\/label>\n<input id=\"a-delay\" type=\"range\" min=\"0\" max=\"5\" step=\"0.05\" value=\"{{an.delay}}\" onChange=\"{{ setDelay }}\" style=\"width: 100%; height: 32px\">\n<\/div>\n<div style=\"display: flex; flex-direction: column; gap: 4px\">\n<span style=\"font-size: 12px; font-weight: 600\">Curva<\/span>\n<div style=\"display: flex; gap: 4px; flex-wrap: wrap\">\n<sc-for list=\"{{easeItems}}\" as=\"z\" hint-placeholder-count=\"5\">\n<button type=\"button\" aria-pressed=\"{{ z.pressed }}\" onClick=\"{{ z.pick }}\" style=\"height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid #1E1B18; font-size: 12px; font-weight: 600; background: {{z.bg}}; color: {{z.fg}}\">{{z.label}}<\/button>\n<\/sc-for>\n<\/div>\n<\/div>\n<\/div>\n\n<div style=\"display: flex; flex-direction: column; gap: 6px\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 14px\">Empieza desde<\/div>\n<div style=\"display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px\">\n<div style=\"display: flex; flex-direction: column; gap: 2px\"><label for=\"a-ax\" style=\"font-size: 12px; font-weight: 600\">Desv\u00edo X<\/label><input id=\"a-ax\" type=\"number\" value=\"{{an.ax}}\" onChange=\"{{ setAx }}\" style=\"box-sizing: border-box; width: 100%; height: 40px; padding: 0 8px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 14px; font-family: Inter, system-ui, sans-serif\"><\/div>\n<div style=\"display: flex; flex-direction: column; gap: 2px\"><label for=\"a-ay\" style=\"font-size: 12px; font-weight: 600\">Desv\u00edo Y<\/label><input id=\"a-ay\" type=\"number\" value=\"{{an.ay}}\" onChange=\"{{ setAy }}\" style=\"box-sizing: border-box; width: 100%; height: 40px; padding: 0 8px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 14px; font-family: Inter, system-ui, sans-serif\"><\/div>\n<div style=\"display: flex; flex-direction: column; gap: 2px\"><label for=\"a-as\" style=\"font-size: 12px; font-weight: 600\">Escala<\/label><input id=\"a-as\" type=\"number\" step=\"0.1\" value=\"{{an.as}}\" onChange=\"{{ setAs }}\" style=\"box-sizing: border-box; width: 100%; height: 40px; padding: 0 8px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 14px; font-family: Inter, system-ui, sans-serif\"><\/div>\n<div style=\"display: flex; flex-direction: column; gap: 2px\"><label for=\"a-ar\" style=\"font-size: 12px; font-weight: 600\">Giro (\u00b0)<\/label><input id=\"a-ar\" type=\"number\" value=\"{{an.ar}}\" onChange=\"{{ setAr }}\" style=\"box-sizing: border-box; width: 100%; height: 40px; padding: 0 8px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 14px; font-family: Inter, system-ui, sans-serif\"><\/div>\n<div style=\"display: flex; flex-direction: column; gap: 2px\"><label for=\"a-ao\" style=\"font-size: 12px; font-weight: 600\">Opacidad<\/label><input id=\"a-ao\" type=\"number\" step=\"0.1\" value=\"{{an.ao}}\" onChange=\"{{ setAo }}\" style=\"box-sizing: border-box; width: 100%; height: 40px; padding: 0 8px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 14px; font-family: Inter, system-ui, sans-serif\"><\/div>\n<\/div>\n<\/div>\n\n<div style=\"display: flex; flex-direction: column; gap: 6px\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 14px\">Animaci\u00f3n continua<\/div>\n<div style=\"display: flex; gap: 4px; flex-wrap: wrap\">\n<sc-for list=\"{{loopItems}}\" as=\"q\" hint-placeholder-count=\"5\">\n<button type=\"button\" aria-pressed=\"{{ q.pressed }}\" onClick=\"{{ q.pick }}\" style=\"height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid #1E1B18; font-size: 12px; font-weight: 600; background: {{q.bg}}; color: {{q.fg}}\">{{q.label}}<\/button>\n<\/sc-for>\n<\/div>\n<\/div>\n\n<div style=\"display: flex; flex-direction: column; gap: 6px\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 14px\">Animaci\u00f3n de salida<\/div>\n<div style=\"display: flex; gap: 4px; flex-wrap: wrap\">\n<sc-for list=\"{{outItems}}\" as=\"w\" hint-placeholder-count=\"2\">\n<button type=\"button\" aria-pressed=\"{{ w.pressed }}\" onClick=\"{{ w.pick }}\" style=\"height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid #1E1B18; font-size: 12px; font-weight: 600; background: {{w.bg}}; color: {{w.fg}}\">{{w.label}}<\/button>\n<\/sc-for>\n<\/div>\n<div style=\"font-size: 12px; line-height: 1.4; color: #5E574E\">Sale al final del tiempo de la pieza, a la inversa de la entrada.<\/div>\n<\/div>\n\n<\/div>\n<\/sc-if>\n\n<div style=\"display: flex; flex-direction: column; gap: 6px\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 14px\">Orden en el tiempo ({{totalSecs}} s)<\/div>\n<sc-for list=\"{{timelineRows}}\" as=\"t\" hint-placeholder-count=\"8\">\n<button type=\"button\" onClick=\"{{ t.pick }}\" style=\"display: flex; align-items: center; gap: 8px; width: 100%; height: 26px; padding: 0; border: none; background: transparent; text-align: left\">\n<span style=\"flex: none; width: 92px; font-size: 11px; font-weight: 600; color: #1E1B18; overflow: hidden; white-space: nowrap; text-overflow: ellipsis\">{{t.name}}<\/span>\n<span style=\"position: relative; flex: 1; height: 14px; border-radius: 4px; background: #E8DDC8\">\n<span style=\"position: absolute; top: 0; height: 14px; border-radius: 4px; background: {{t.bar}}; left: {{t.left}}; width: {{t.width}}\"><\/span>\n<\/span>\n<\/button>\n<\/sc-for>\n<\/div>\n\n<\/div>\n<\/div>\n<\/sc-if>\n\n<sc-if value=\"{{ tabPromo }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"flex: 1; min-height: 0; overflow-y: auto; box-sizing: border-box; padding: 16px 20px; display: flex; gap: 20px\">\n\n<div style=\"flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 18px\">\n<div style=\"display: flex; flex-direction: column; gap: 6px\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 15px\">Piezas<\/div>\n<sc-for list=\"{{pieceRows}}\" as=\"r\" hint-placeholder-count=\"6\">\n<sc-if value=\"{{ r.isHead }}\" hint-placeholder-val=\"{{ false }}\">\n<div style=\"margin-top: 8px; font-size: 12px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: #5E574E\">{{r.label}}<\/div>\n<\/sc-if>\n<sc-if value=\"{{ r.isPiece }}\" hint-placeholder-val=\"{{ true }}\">\n<button type=\"button\" onClick=\"{{ p.pick }}\" style=\"width: 100%; box-sizing: border-box; text-align: left; display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; height: 48px; justify-content: center; border-radius: 10px; background: #FFFFFF; color: #1E1B18; border: 2px solid {{r.border}}\">\n<span style=\"font-size: 14px; font-weight: 600; line-height: 1.2\">{{r.name}}<\/span>\n<span style=\"font-size: 12px; font-weight: 600; color: {{r.chipFg}}\">{{r.status}}<\/span>\n<\/button>\n<\/sc-if>\n<sc-if value=\"{{ r.isAdd }}\" hint-placeholder-val=\"{{ false }}\">\n<button type=\"button\" onClick=\"{{ r.pick }}\" style=\"height: 36px; border-radius: 10px; border: 1px dashed #8C8272; background: transparent; color: #1E1B18; font-size: 13px; font-weight: 600\">{{r.label}}<\/button>\n<\/sc-if>\n<\/sc-for>\n<\/div>\n\n<div style=\"display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid #E2D9C8\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 15px\">Pieza elegida<\/div>\n<label for=\"pc-name\" style=\"font-size: 12px; font-weight: 600\">Nombre<\/label>\n<input id=\"pc-name\" type=\"text\" value=\"{{ pcName }}\" onChange=\"{{ setPcName }}\" style=\"box-sizing: border-box; width: 100%; height: 40px; padding: 0 10px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 14px; font-family: Inter, system-ui, sans-serif\">\n<div style=\"font-size: 12px; font-weight: 600\">Grupo<\/div>\n<div style=\"display: flex; flex-wrap: wrap; gap: 6px\">\n<sc-for list=\"{{groupItems}}\" as=\"g\" hint-placeholder-count=\"4\">\n<button type=\"button\" aria-pressed=\"{{ g.pressed }}\" onClick=\"{{ g.pick }}\" style=\"height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid #1E1B18; font-size: 12px; font-weight: 600; background: {{g.bg}}; color: {{g.fg}}\">{{g.label}}<\/button>\n<\/sc-for>\n<\/div>\n<button type=\"button\" aria-pressed=\"{{ pcOn }}\" onClick=\"{{ togglePcOn }}\" style=\"height: 40px; border-radius: 8px; border: 1px solid #1E1B18; font-size: 13px; font-weight: 600; background: {{pcOnBg}}; color: {{pcOnFg}}\">{{ pcOnLabel }}<\/button>\n<div style=\"display: flex; gap: 6px\">\n<button type=\"button\" aria-label=\"Subir en el orden\" onClick=\"{{ pcUp }}\" style=\"flex: 1; min-width: 0; height: 40px; padding: 0 6px; border-radius: 8px; border: 1px solid #1E1B18; background: #FFFFFF; color: #1E1B18; font-size: 13px; font-weight: 600\">Subir<\/button>\n<button type=\"button\" aria-label=\"Bajar en el orden\" onClick=\"{{ pcDown }}\" style=\"flex: 1; min-width: 0; height: 40px; padding: 0 6px; border-radius: 8px; border: 1px solid #1E1B18; background: #FFFFFF; color: #1E1B18; font-size: 13px; font-weight: 600\">Bajar<\/button>\n<\/div>\n<div style=\"display: flex; gap: 6px\">\n<button type=\"button\" onClick=\"{{ dupPiece }}\" style=\"flex: 1; min-width: 0; height: 40px; padding: 0 6px; border-radius: 8px; border: 1px solid #1E1B18; background: #FFFFFF; color: #1E1B18; font-size: 13px; font-weight: 600\">Duplicar<\/button>\n<button type=\"button\" onClick=\"{{ delPiece }}\" style=\"flex: 1; min-width: 0; height: 40px; padding: 0 6px; border-radius: 8px; border: 1px solid #1E1B18; background: #FFFFFF; color: #1E1B18; font-size: 13px; font-weight: 600; border-color: #B8281F; background: {{pcDelBg}}; color: {{pcDelFg}}\">{{ pcDelLabel }}<\/button>\n<\/div>\n<sc-if value=\"{{ hasUndo }}\" hint-placeholder-val=\"{{ false }}\">\n<button type=\"button\" onClick=\"{{ undoDel }}\" style=\"min-height: 40px; padding: 6px 10px; border-radius: 8px; border: 1px dashed #1E1B18; background: #FFF6D6; color: #1E1B18; font-size: 13px; font-weight: 600\">{{ undoLabel }}<\/button>\n<\/sc-if>\n<\/div>\n\n<div style=\"display: flex; flex-direction: column; gap: 8px\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 15px\">Plantilla<\/div>\n<div style=\"font-size: 12px; line-height: 1.4; color: #5E574E\">Elegir una plantilla reemplaza los elementos de esta pieza con los de la plantilla.<\/div>\n<div style=\"display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px\">\n<sc-for list=\"{{tplCards}}\" as=\"t\" hint-placeholder-count=\"4\">\n<button type=\"button\" onClick=\"{{ t.pick }}\" style=\"box-sizing: border-box; text-align: left; display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 10px; background: #FFFFFF; color: #1E1B18; border: 2px solid #E2D9C8\">\n<span style=\"height: 40px; border-radius: 6px; border: 1px solid rgba(30, 27, 24, 0.15); display: flex; align-items: center; justify-content: center; font-family: 'Bebas Neue', sans-serif; font-size: 22px; background: {{t.swBg}}; color: {{t.swFg}}\">{{t.glyph}}<\/span>\n<span style=\"font-size: 13px; font-weight: 600\">{{t.name}}<\/span>\n<span style=\"font-size: 12px; color: #5E574E\">{{t.desc}}<\/span>\n<\/button>\n<\/sc-for>\n<\/div>\n<\/div>\n\n<div style=\"display: flex; flex-direction: column; gap: 8px\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 15px\">Televisor girado<\/div>\n<div style=\"display: flex; gap: 8px\">\n<button type=\"button\" aria-pressed=\"{{ isDer }}\" onClick=\"{{ setDer }}\" style=\"flex: 1; min-width: 0; height: 44px; padding: 0 8px; border-radius: 8px; border: 1px solid #1E1B18; font-size: 13px; font-weight: 600; background: {{dBg}}; color: {{dFg}}\">A la derecha<\/button>\n<button type=\"button\" aria-pressed=\"{{ isIzq }}\" onClick=\"{{ setIzq }}\" style=\"flex: 1; min-width: 0; height: 44px; padding: 0 8px; border-radius: 8px; border: 1px solid #1E1B18; font-size: 13px; font-weight: 600; background: {{iBg}}; color: {{iFg}}\">A la izquierda<\/button>\n<\/div>\n<\/div>\n\n<div style=\"display: flex; flex-direction: column; gap: 4px\">\n<span style=\"font-size: 13px; font-weight: 600\">Se muestra durante<\/span>\n<div style=\"display: flex; align-items: center; gap: 8px\">\n<button type=\"button\" aria-label=\"Menos tiempo\" onClick=\"{{ secsMinus }}\" style=\"width: 44px; height: 44px; border: 1px solid #1E1B18; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 20px; font-weight: 600\">-<\/button>\n<span style=\"flex: 1; text-align: center; font-size: 16px; font-weight: 600\">{{secs}} s<\/span>\n<button type=\"button\" aria-label=\"M\u00e1s tiempo\" onClick=\"{{ secsPlus }}\" style=\"width: 44px; height: 44px; border: 1px solid #1E1B18; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 20px; font-weight: 600\">+<\/button>\n<\/div>\n<\/div>\n<\/div>\n\n<div style=\"flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 18px\">\n<div style=\"display: flex; flex-direction: column; gap: 8px\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 15px\">Cu\u00e1ndo se muestra<\/div>\n<div style=\"display: flex; gap: 6px\">\n<sc-for list=\"{{dayItems}}\" as=\"d\" hint-placeholder-count=\"7\">\n<button type=\"button\" aria-pressed=\"{{ d.pressed }}\" onClick=\"{{ d.pick }}\" style=\"flex: 1; min-width: 0; height: 44px; padding: 0; border-radius: 8px; font-size: 14px; font-weight: 600; border: 1px solid #1E1B18; background: {{d.bg}}; color: {{d.fg}}\">{{d.label}}<\/button>\n<\/sc-for>\n<\/div>\n<div style=\"display: flex; gap: 12px\">\n<div style=\"flex: 1; display: flex; flex-direction: column; gap: 4px\">\n<label for=\"f-from\" style=\"font-size: 13px; font-weight: 600\">Desde<\/label>\n<input id=\"f-from\" type=\"time\" value=\"{{from}}\" onChange=\"{{ setFrom }}\" style=\"box-sizing: border-box; width: 100%; height: 44px; padding: 0 10px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 15px; font-family: Inter, system-ui, sans-serif\">\n<\/div>\n<div style=\"flex: 1; display: flex; flex-direction: column; gap: 4px\">\n<label for=\"f-to\" style=\"font-size: 13px; font-weight: 600\">Hasta<\/label>\n<input id=\"f-to\" type=\"time\" value=\"{{to}}\" onChange=\"{{ setTo }}\" style=\"box-sizing: border-box; width: 100%; height: 44px; padding: 0 10px; border: 1px solid #B5A98F; border-radius: 8px; background: #FFFFFF; color: #1E1B18; font-size: 15px; font-family: Inter, system-ui, sans-serif\">\n<\/div>\n<\/div>\n<\/div>\n\n<div style=\"display: flex; flex-direction: column; gap: 8px\">\n<div style=\"font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 15px\">Stock<\/div>\n<div style=\"display: flex; align-items: center; justify-content: space-between; gap: 12px\">\n<span style=\"font-size: 14px; line-height: 1.3\">Apagar sola cuando se agote<\/span>\n<button type=\"button\" aria-pressed=\"{{ autoOn }}\" onClick=\"{{ toggleAuto }}\" style=\"flex: none; min-width: 112px; height: 44px; padding: 0 14px; border-radius: 999px; border: 1px solid #1E1B18; font-size: 14px; font-weight: 600; background: {{autoBg}}; color: {{autoFg}}\">{{autoLabel}}<\/button>\n<\/div>\n<div style=\"font-size: 12px; line-height: 1.4; color: #5E574E\">Con el stock de Fudo si est\u00e1 disponible; si no, con el bot\u00f3n manual.<\/div>\n<button type=\"button\" onClick=\"{{ toggleSold }}\" style=\"height: 44px; border-radius: 8px; border: 1px solid #B8281F; background: #FFFFFF; color: #8A1D16; font-size: 14px; font-weight: 600\">{{soldLabel}}<\/button>\n<\/div>\n<\/div>\n\n<\/div>\n<\/sc-if>\n\n<\/div>\n<\/div>\n<\/div>\n", "\n<link href=\"https://fonts.googleapis.com/css2?family=Anton&family=Archivo+Black&family=Bangers&family=Bebas+Neue&family=Inter:wght@400;500;600&family=Lobster&family=Oswald:wght@600;700&family=Pacifico&family=Permanent+Marker&family=Poppins:wght@600;700&family=Rubik:wght@600;700&family=Space+Grotesk:wght@600;700&display=swap\" rel=\"stylesheet\">\n<style>\nbody{margin:0}\nbutton{font-family:Inter,system-ui,sans-serif;cursor:pointer}\nbutton:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid #1E1B18;outline-offset:2px}\n@keyframes cbIn{from{transform:translate(var(--ax,0px),var(--ay,0px)) scale(var(--as,1)) rotate(var(--ar,0deg));opacity:var(--ao,0)}to{transform:translate(0px,0px) scale(1) rotate(0deg);opacity:1}}\n@keyframes cbWipe{from{clip-path:inset(0 0 100% 0)}to{clip-path:inset(0 0 0 0)}}\n@keyframes cbKen{from{transform:scale(1)}to{transform:scale(1.12)}}\n@keyframes cbSlow{from{transform:scale(1)}to{transform:scale(1.06)}}\n@keyframes cbSpinR{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}\n@keyframes cbSpinL{from{transform:rotate(0deg)}to{transform:rotate(-360deg)}}\n@keyframes cbPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.06)}}\n@keyframes cbFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-14px)}}\n@keyframes cbDrift{0%{transform:translate(0,0) rotate(0deg)}50%{transform:translate(7px,-9px) rotate(1.2deg)}100%{transform:translate(-5px,5px) rotate(-1deg)}}\n@keyframes cbBlink{50%{opacity:0}}\n@keyframes cbCurtain{0%{transform:scale(1);opacity:1}35%{transform:scale(1);opacity:1}100%{transform:scale(7);opacity:0}}\n@keyframes cbCurtainBg{0%{opacity:1}55%{opacity:1}100%{opacity:0}}\n@keyframes cbMarqDown{from{transform:translateX(-300px)}to{transform:translateX(300px)}}\n@keyframes cbMarqUp{from{transform:translateX(300px)}to{transform:translateX(-300px)}}\n@font-face{font-family:'HighVoltage Rough';src:url('media/highvoltage.ttf') format('truetype');font-weight:400;font-style:normal;font-display:swap}\n@font-face{font-family:'Keep Calm';src:url('media/keepcalm.ttf') format('truetype');font-weight:400;font-style:normal;font-display:swap}\n@keyframes cbSmoke{0%{transform:translate(0px,0px) scale(0.5);opacity:0}20%{opacity:0.9}60%{transform:translate(var(--sx,10px),-60%) scale(1.1);opacity:0.5}100%{transform:translate(calc(var(--sx,10px) * -1),-130%) scale(1.7);opacity:0}}\n@keyframes cbFadeOut{from{opacity:1}to{opacity:0}}\n@keyframes cbSinkOut{from{opacity:1;transform:translateY(0px)}to{opacity:0;transform:translateY(40px)}}\n@keyframes cbRightOut{from{transform:translateX(0px)}to{transform:translateX(600px)}}\n@keyframes cbZoom{0%{transform:scale(4)}4.55%{transform:scale(3.3)}9.09%{transform:scale(2.95)}13.64%{transform:scale(2.63)}18.18%{transform:scale(1.7)}22.73%{transform:scale(1.13)}27.27%{transform:scale(0.84)}31.82%{transform:scale(0.71)}36.36%{transform:scale(0.66)}40.91%{transform:scale(0.71)}45.45%{transform:scale(0.86)}50%{transform:scale(1.04)}54.55%{transform:scale(1.18)}59.09%{transform:scale(1.17)}63.64%{transform:scale(1.05)}68.18%{transform:scale(0.97)}72.73%{transform:scale(0.94)}77.27%{transform:scale(0.98)}81.82%{transform:scale(1.01)}86.36%{transform:scale(1.02)}90.91%{transform:scale(1)}100%{transform:scale(1)}}\n@keyframes cbZoomOut{0%{transform:scale(1)}9.09%{transform:scale(1)}13.64%{transform:scale(1.02)}18.18%{transform:scale(1.01)}22.73%{transform:scale(0.98)}27.27%{transform:scale(0.94)}31.82%{transform:scale(0.97)}36.36%{transform:scale(1.05)}40.91%{transform:scale(1.17)}45.45%{transform:scale(1.18)}50%{transform:scale(1.04)}54.55%{transform:scale(0.86)}59.09%{transform:scale(0.71)}63.64%{transform:scale(0.66)}68.18%{transform:scale(0.71)}72.73%{transform:scale(0.84)}77.27%{transform:scale(1.13)}81.82%{transform:scale(1.7)}86.36%{transform:scale(2.63)}90.91%{transform:scale(2.95)}95.45%{transform:scale(3.3)}100%{transform:scale(4)}}\n@keyframes cbSlide{0%{transform:translateX(-466%)}6.25%{transform:translateX(-287%)}12.5%{transform:translateX(-125%)}18.75%{transform:translateX(5%)}25%{transform:translateX(90%)}31.25%{transform:translateX(126%)}37.5%{transform:translateX(119%)}43.75%{transform:translateX(85%)}50%{transform:translateX(45%)}56.25%{transform:translateX(11%)}62.5%{transform:translateX(-8%)}68.75%{transform:translateX(-13%)}75%{transform:translateX(-11%)}81.25%{transform:translateX(-8%)}87.5%{transform:translateX(-4%)}93.75%{transform:translateX(-2%)}100%{transform:translateX(0%)}}\n@keyframes cbSlideOut{0%{transform:translateX(0%)}6.25%{transform:translateX(-2%)}12.5%{transform:translateX(-4%)}18.75%{transform:translateX(-8%)}25%{transform:translateX(-11%)}31.25%{transform:translateX(-13%)}37.5%{transform:translateX(-8%)}43.75%{transform:translateX(11%)}50%{transform:translateX(45%)}56.25%{transform:translateX(85%)}62.5%{transform:translateX(119%)}68.75%{transform:translateX(126%)}75%{transform:translateX(90%)}81.25%{transform:translateX(5%)}87.5%{transform:translateX(-125%)}93.75%{transform:translateX(-287%)}100%{transform:translateX(-466%)}}\n@keyframes cbPopOut{0%{transform:scale(1) rotate(0deg)}10%{transform:scale(0.99) rotate(0deg)}17%{transform:scale(1.01) rotate(0deg)}22%{transform:scale(1.02) rotate(0deg)}28%{transform:scale(0.94) rotate(0deg)}33%{transform:scale(0.89) rotate(0deg)}39%{transform:scale(1) rotate(3deg)}45%{transform:scale(1.21) rotate(8deg)}50%{transform:scale(1.34) rotate(12deg)}56%{transform:scale(1.29) rotate(13deg)}61%{transform:scale(1.11) rotate(10deg)}67%{transform:scale(0.87) rotate(-1deg)}72%{transform:scale(0.62) rotate(-6deg)}78%{transform:scale(0.42) rotate(-14deg)}83%{transform:scale(0.27) rotate(-25deg)}89%{transform:scale(0.15) rotate(-37deg)}100%{transform:scale(0) rotate(-46deg)}}\n@keyframes cbPop{0%{transform:scale(0) rotate(-46deg)}11%{transform:scale(0.15) rotate(-37deg)}17%{transform:scale(0.27) rotate(-25deg)}22%{transform:scale(0.42) rotate(-14deg)}28%{transform:scale(0.62) rotate(-6deg)}33%{transform:scale(0.87) rotate(-1deg)}39%{transform:scale(1.11) rotate(10deg)}44%{transform:scale(1.29) rotate(13deg)}50%{transform:scale(1.34) rotate(12deg)}55%{transform:scale(1.21) rotate(8deg)}61%{transform:scale(1) rotate(3deg)}67%{transform:scale(0.89) rotate(0deg)}72%{transform:scale(0.94) rotate(0deg)}78%{transform:scale(1.02) rotate(0deg)}83%{transform:scale(1.01) rotate(0deg)}90%{transform:scale(0.99) rotate(0deg)}100%{transform:scale(1) rotate(0deg)}}\n@media (prefers-reduced-motion: reduce){.cb-anim{animation:none !important}}\n<\/style>\n");
+</script></body></html>
