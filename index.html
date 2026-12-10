@@ -43,6 +43,7 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
 <script>
 (function(){
 var Q=new URLSearchParams(location.search);
+var PANT=parseInt(Q.get('pantalla'),10)||0;   // 0 = muestra todo
 var ROT=Q.get('rot')||'der';            // der | izq | none
 var D=null, estado={agotadas:[]}, cur=-1;
 var stage=document.getElementById('stage'), rot=document.getElementById('rot');
@@ -111,6 +112,7 @@ function build(p){
 function preload(x){x.promos.forEach(function(p){p.els.forEach(function(e){if(e.src){var i=new Image();i.src=e.src}})})}
 function nowOk(p){
   if(!p.enabled)return false;
+  if(PANT&&p.screens&&p.screens.length&&p.screens.indexOf(PANT)<0)return false;
   if(estado.agotadas&&estado.agotadas.indexOf(p.id)>=0)return false;
   var d=new Date(), k='DLMXJVS'[d.getDay()];
   if(p.sched.days&&!p.sched.days[k])return false;
