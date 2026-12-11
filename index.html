@@ -96,11 +96,11 @@ function build(p){
       sh.style.cssText='width:100%;height:100%;background:'+e.fill+';clip-path:'+(D.CLIP[e.shape]||'none');
       b.appendChild(sh);
     }else if(e.kind==='smoke'&&e.vid){
-      var v=document.createElement('video');
-      v.poster=POSTER;v.preload='auto';v.controls=false;v.disablePictureInPicture=true;v.src=e.vid;v.muted=true;v.loop=true;v.autoplay=true;v.setAttribute('playsinline','');
-      var m='linear-gradient(to top, transparent 0%, transparent 26%, #000 48%, #000 70%, transparent 100%)';
-      v.style.cssText='position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;mix-blend-mode:screen;opacity:.9;-webkit-mask-image:'+m+';mask-image:'+m+';pointer-events:none';
-      v.setAttribute('data-op','.9');hideUntilPlaying(v);b.appendChild(v);v.play&&v.play().catch(function(){});
+      // El humo es un WEBP animado con transparencia (no un <video>): los sticks bloquean el autoplay de video y no aguantan filtros.
+      var v=document.createElement('img');
+      v.src=e.vid.replace(/\.[a-z0-9]+$/i,'.webp');v.alt='';
+      v.style.cssText='position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;opacity:.9;pointer-events:none';
+      b.appendChild(v);
     }else if(e.kind==='video'&&e.vid){
       var vv=document.createElement('video');
       vv.poster=POSTER;vv.preload='auto';vv.controls=false;vv.disablePictureInPicture=true;vv.src=e.vid;vv.muted=true;vv.loop=true;vv.autoplay=true;vv.setAttribute('playsinline','');
@@ -123,6 +123,8 @@ function hideUntilPlaying(v){
   },1000);
   setTimeout(show,6000);
 }
+function kickVideos(){var vs=document.querySelectorAll('video');for(var i=0;i<vs.length;i++){if(vs[i].paused){try{vs[i].muted=true;var r=vs[i].play();if(r&&r.catch)r.catch(function(){})}catch(e){}}}}
+['click','keydown','touchstart'].forEach(function(t){document.addEventListener(t,kickVideos,true)});
 function preload(x){x.promos.forEach(function(p){p.els.forEach(function(e){if(e.src){var i=new Image();i.src=e.src}})})}
 function nowOk(p){
   if(!p.enabled)return false;
