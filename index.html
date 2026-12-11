@@ -12,6 +12,8 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
 #hint{position:fixed;left:0;right:0;bottom:12px;text-align:center;color:#888;font:14px Arial;opacity:0;transition:opacity .4s}
 @keyframes cbIn{from{transform:translate(var(--ax,0px),var(--ay,0px)) scale(var(--as,1)) rotate(var(--ar,0deg));opacity:var(--ao,0)}to{transform:translate(0px,0px) scale(1) rotate(0deg);opacity:1}}
 @keyframes cbWipe{from{clip-path:inset(0 0 100% 0)}to{clip-path:inset(0 0 0 0)}}
+@keyframes cbPassL{from{transform:translateX(700px)}to{transform:translateX(-700px)}}
+@keyframes cbPassR{from{transform:translateX(-700px)}to{transform:translateX(700px)}}
 @keyframes cbKen{from{transform:scale(1)}to{transform:scale(1.12)}}
 @keyframes cbSlow{from{transform:scale(1)}to{transform:scale(1.06)}}
 @keyframes cbSpinR{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
