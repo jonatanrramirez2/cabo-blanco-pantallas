@@ -49,7 +49,7 @@ var Q=new URLSearchParams(location.search);
 var PANT=parseInt(Q.get('pantalla'),10)||0;   // 0 = muestra todo
 var ROT=Q.get('rot')||'der';            // der | izq | none
 var D=null, estado={agotadas:[]}, cur=-1, curId=null, timer=null;
-var TZ=Q.get('tz')||'America/Argentina/Buenos_Aires';   // hora del local (no la del stick, que puede estar mal configurada)
+var UTCOFF=parseFloat(Q.get('utc'));if(isNaN(UTCOFF))UTCOFF=-3;   // hora del local: Argentina es UTC-3 todo el año (no se usa la zona del stick, que puede estar mal configurada)
 var stage=document.getElementById('stage'), rot=document.getElementById('rot');
 
 function fit(){
@@ -138,15 +138,11 @@ function crossVars(e){
   return {p0:Math.round(540-(e.x+L)+20),p1:Math.round(-(e.x+L+W)-20)};
 }
 function preload(x){x.promos.forEach(function(p){p.els.forEach(function(e){if(e.src){var i=new Image();i.src=e.src}})})}
-var VERSION='v23';
+var VERSION='v25';
 var DAYS=['D','L','M','X','J','V','S'];
 function ahora(){
-  try{
-    var o={};new Intl.DateTimeFormat('en-GB',{timeZone:TZ,weekday:'short',hour:'2-digit',minute:'2-digit',hour12:false}).formatToParts(new Date()).forEach(function(x){o[x.type]=x.value});
-    var k={Sun:'D',Mon:'L',Tue:'M',Wed:'X',Thu:'J',Fri:'V',Sat:'S'}[o.weekday];
-    if(k&&o.hour)return {k:k,hm:(o.hour==='24'?'00':o.hour)+':'+o.minute};
-  }catch(e){}
-  var d=new Date();return {k:DAYS[d.getDay()],hm:('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)};
+  var d=new Date(Date.now()+UTCOFF*3600000);   // se calcula sobre el reloj UTC del stick, sin depender de su zona horaria
+  return {k:DAYS[d.getUTCDay()],hm:('0'+d.getUTCHours()).slice(-2)+':'+('0'+d.getUTCMinutes()).slice(-2)};
 }
 function why(p){   // '' = se puede mostrar; si no, el motivo
   if(!p.enabled)return 'apagada en el panel';
@@ -195,7 +191,7 @@ if(Q.get('debug')){
   dbg.style.cssText='position:absolute;left:0;top:0;width:540px;margin:0;padding:8px;box-sizing:border-box;z-index:99999;background:rgba(0,0,0,.82);color:#7CFC8A;font:13px/1.35 monospace;white-space:pre-wrap;pointer-events:none';
   rot.appendChild(dbg);
   setInterval(function(){
-    var n=ahora(),l=['reproductor '+VERSION+' | pantalla '+(PANT||'todas')+' | hora AR '+n.k+' '+n.hm,'piezas cargadas: '+(D?D.promos.length:'ninguna todavía')+' | publicado '+(D&&D.at?new Date(D.at).toLocaleString('es-AR',{timeZone:TZ,hour12:false,day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'?')+' | agotadas: '+((estado.agotadas||[]).join(',')||'-'),'ahora en pantalla: '+(curId||'(nada)'),''];
+    var n=ahora(),l=['reproductor '+VERSION+' | pantalla '+(PANT||'todas')+' | hora AR '+n.k+' '+n.hm,'piezas cargadas: '+(D?D.promos.length:'ninguna todavía')+' | publicado '+(D&&D.at?(function(){var q=new Date(new Date(D.at).getTime()+UTCOFF*3600000);return ('0'+q.getUTCDate()).slice(-2)+'/'+('0'+(q.getUTCMonth()+1)).slice(-2)+' '+('0'+q.getUTCHours()).slice(-2)+':'+('0'+q.getUTCMinutes()).slice(-2)})():'?')+' | agotadas: '+((estado.agotadas||[]).join(',')||'-'),'ahora en pantalla: '+(curId||'(nada)'),''];
     if(D)D.promos.forEach(function(p){var w=why(p);l.push((w?'NO  ':'SI  ')+p.name+(w?' -> '+w:''))});
     dbg.textContent=l.join('\n');
   },1000);
