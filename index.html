@@ -12,7 +12,7 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
 #hint{position:fixed;left:0;right:0;bottom:12px;text-align:center;color:#888;font:14px Arial;opacity:0;transition:opacity .4s}
 @keyframes cbIn{from{transform:translate(var(--ax,0px),var(--ay,0px)) scale(var(--as,1)) rotate(var(--ar,0deg));opacity:var(--ao,0)}to{transform:translate(0px,0px) scale(1) rotate(0deg);opacity:1}}
 @keyframes cbWipe{from{clip-path:inset(0 0 100% 0)}to{clip-path:inset(0 0 0 0)}}
-@keyframes cbPassBig{from{transform:translateX(560px)}to{transform:translateX(-3400px)}}
+@keyframes cbPassBig{from{transform:translateX(var(--px0,560px))}to{transform:translateX(var(--px1,-3400px))}}
 @keyframes cbPassL{from{transform:translateX(700px)}to{transform:translateX(-700px)}}
 @keyframes cbPassR{from{transform:translateX(-700px)}to{transform:translateX(700px)}}
 @keyframes cbKen{from{transform:scale(1)}to{transform:scale(1.12)}}
@@ -75,6 +75,7 @@ function build(p){
       var anims=[];
       if(an.nm)anims.push(an.nm+' '+an.dur+'s '+(D.EASE[an.ease]||'ease-out')+' '+an.delay+'s both');
       if(out)anims.push(out[0]+' '+out[1]+'s '+(out[2]||'linear')+' '+Math.max(0.5,secs-out[1]-0.03)+'s forwards');
+      if(an.nm==='cbPassBig'){var cv=crossVars(e);a.style.cssText+=';--px0:'+cv.p0+'px;--px1:'+cv.p1+'px'}
       a.style.cssText+=';--ax:'+an.ax+'px;--ay:'+an.ay+'px;--as:'+an.as+';--ar:'+an.ar+'deg;--ao:'+an.ao+';animation:'+anims.join(', ');
     }
     var b=document.createElement('div');b.className='cb-anim';b.style.cssText='width:100%;height:100%';
@@ -129,6 +130,12 @@ function hideUntilPlaying(v){
 }
 function kickVideos(){var vs=document.querySelectorAll('video');for(var i=0;i<vs.length;i++){if(vs[i].paused){try{vs[i].muted=true;var r=vs[i].play();if(r&&r.catch)r.catch(function(){})}catch(e){}}}}
 ['click','keydown','touchstart'].forEach(function(t){document.addEventListener(t,kickVideos,true)});
+function crossVars(e){
+  var lines=String(e.text||'').split('\n'),mx=1;lines.forEach(function(l){mx=Math.max(mx,l.length)});
+  var est=Math.round((e.fsz||100)*0.62*mx*1.1),W=Math.max(est,e.w||0);
+  var L=e.align==='right'?(e.w-W):(e.align==='center'?(e.w-W)/2:0);
+  return {p0:Math.round(540-(e.x+L)+20),p1:Math.round(-(e.x+L+W)-20)};
+}
 function preload(x){x.promos.forEach(function(p){p.els.forEach(function(e){if(e.src){var i=new Image();i.src=e.src}})})}
 function nowOk(p){
   if(!p.enabled)return false;
