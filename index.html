@@ -48,7 +48,8 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
 var Q=new URLSearchParams(location.search);
 var PANT=parseInt(Q.get('pantalla'),10)||0;   // 0 = muestra todo
 var ROT=Q.get('rot')||'der';            // der | izq | none
-var D=null, estado={agotadas:[]}, cur=-1;
+var D=null, estado={agotadas:[]}, cur=-1, curId=null, timer=null;
+var TZ=Q.get('tz')||'America/Argentina/Buenos_Aires';   // hora del local (no la del stick, que puede estar mal configurada)
 var stage=document.getElementById('stage'), rot=document.getElementById('rot');
 
 function fit(){
@@ -137,15 +138,27 @@ function crossVars(e){
   return {p0:Math.round(540-(e.x+L)+20),p1:Math.round(-(e.x+L+W)-20)};
 }
 function preload(x){x.promos.forEach(function(p){p.els.forEach(function(e){if(e.src){var i=new Image();i.src=e.src}})})}
+var DAYS=['D','L','M','X','J','V','S'];
+function ahora(){
+  try{
+    var o={};new Intl.DateTimeFormat('en-GB',{timeZone:TZ,weekday:'short',hour:'2-digit',minute:'2-digit',hour12:false}).formatToParts(new Date()).forEach(function(x){o[x.type]=x.value});
+    var k={Sun:'D',Mon:'L',Tue:'M',Wed:'X',Thu:'J',Fri:'V',Sat:'S'}[o.weekday];
+    if(k&&o.hour)return {k:k,hm:(o.hour==='24'?'00':o.hour)+':'+o.minute};
+  }catch(e){}
+  var d=new Date();return {k:DAYS[d.getDay()],hm:('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)};
+}
 function nowOk(p){
   if(!p.enabled)return false;
   if(PANT&&p.screens&&p.screens.length&&p.screens.indexOf(PANT)<0)return false;
   if(estado.agotadas&&estado.agotadas.indexOf(p.id)>=0)return false;
-  var d=new Date(), k='DLMXJVS'[d.getDay()];
-  if(p.sched.days&&!p.sched.days[k])return false;
-  var hm=('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2);
-  var f=p.sched.from,t=p.sched.to;
-  return f<=t ? (hm>=f&&hm<=t) : (hm>=f||hm<=t);
+  var n=ahora(),hm=n.hm,k=n.k,f=p.sched.from,t=p.sched.to,ok;
+  if(f<=t){ok=(hm>=f&&hm<=t)}
+  else{                                   // franja que cruza la medianoche (ej. 22:00 a 02:00)
+    ok=(hm>=f||hm<=t);
+    if(ok&&hm<=t)k=DAYS[(DAYS.indexOf(k)+6)%7];   // después de medianoche cuenta el día en que empezó
+  }
+  if(!ok)return false;
+  return !(p.sched.days&&!p.sched.days[k]);
 }
 function nextIdx(){
   var n=D.promos.length;
@@ -154,18 +167,24 @@ function nextIdx(){
 }
 function tick(){
   var j=nextIdx();
-  if(j<0){stage.innerHTML='';setTimeout(tick,5000);return}
-  cur=j;var p=D.promos[j];build(p);
-  setTimeout(tick,(p.secs+0.4)*1000);
+  if(j<0){stage.innerHTML='';curId=null;clearTimeout(timer);timer=setTimeout(tick,5000);return}
+  cur=j;var p=D.promos[j];curId=p.id;build(p);
+  clearTimeout(timer);timer=setTimeout(tick,(p.secs+0.4)*1000);
 }
 function loadJSON(u){return fetch(u+'?t='+Date.now(),{cache:'no-store'}).then(function(r){return r.json()})}
 function refresh(){
   loadJSON('estado.json').then(function(x){estado=x}).catch(function(){});
   loadJSON('promos.json').then(function(x){
-    if(JSON.stringify(x)!==JSON.stringify(D)){var first=!D;D=x;preload(x);if(first)tick();}
+    if(JSON.stringify(x)!==JSON.stringify(D)){var first=!D;D=x;preload(x);if(first)tick();else vigilar();}
   }).catch(function(){});
 }
-refresh();setInterval(refresh,60000);
+// si la pieza que está en pantalla se apagó, se agotó o terminó su horario, se corta enseguida y pasa a la siguiente
+function vigilar(){
+  if(!D||curId===null)return;
+  var cp=D.promos.filter(function(p){return p.id===curId})[0];
+  if(!cp||!nowOk(cp)){tick()}
+}
+refresh();setInterval(refresh,30000);setInterval(vigilar,10000);
 
 // pantalla completa con OK / clic (el navegador lo exige tras una acción)
 var hint=document.getElementById('hint');
