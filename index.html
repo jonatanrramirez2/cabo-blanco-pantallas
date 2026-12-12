@@ -96,10 +96,13 @@ function build(p){
       sh.style.cssText='width:100%;height:100%;background:'+e.fill+';clip-path:'+(D.CLIP[e.shape]||'none');
       b.appendChild(sh);
     }else if(e.kind==='smoke'&&e.vid){
-      // El humo es un WEBP animado con transparencia (no un <video>): los sticks bloquean el autoplay de video y no aguantan filtros.
-      var v=document.createElement('img');
-      v.src=e.vid.replace(/\.[a-z0-9]+$/i,'.webp');v.alt='';
-      v.style.cssText='position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;opacity:.9;pointer-events:none';
+      // Humo = hoja de cuadros (imagen WEBP con transparencia) animada con CSS por pasos: sin video ni filtros, anda en cualquier stick.
+      var W=Math.round(e.w),H=Math.round(e.h),kn='cbHs'+W+'x'+H;
+      if(!document.getElementById(kn)){var st=document.createElement('style');st.id=kn;
+        st.textContent='@keyframes '+kn+'x{from{background-position-x:0}to{background-position-x:-'+(8*W)+'px}}@keyframes '+kn+'y{from{background-position-y:0}to{background-position-y:-'+(9*H)+'px}}';
+        document.head.appendChild(st);}
+      var v=document.createElement('div');
+      v.style.cssText='position:absolute;left:0;top:0;width:100%;height:100%;opacity:.9;pointer-events:none;background:url(media/humo-hoja.webp) 0 0/'+(8*W)+'px '+(9*H)+'px no-repeat;animation:'+kn+'x .75s steps(8) infinite,'+kn+'y 6.75s steps(9) infinite';
       b.appendChild(v);
     }else if(e.kind==='video'&&e.vid){
       var vv=document.createElement('video');
