@@ -138,6 +138,7 @@ function crossVars(e){
   return {p0:Math.round(540-(e.x+L)+20),p1:Math.round(-(e.x+L+W)-20)};
 }
 function preload(x){x.promos.forEach(function(p){p.els.forEach(function(e){if(e.src){var i=new Image();i.src=e.src}})})}
+var VERSION='v23';
 var DAYS=['D','L','M','X','J','V','S'];
 function ahora(){
   try{
@@ -147,19 +148,21 @@ function ahora(){
   }catch(e){}
   var d=new Date();return {k:DAYS[d.getDay()],hm:('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)};
 }
-function nowOk(p){
-  if(!p.enabled)return false;
-  if(PANT&&p.screens&&p.screens.length&&p.screens.indexOf(PANT)<0)return false;
-  if(estado.agotadas&&estado.agotadas.indexOf(p.id)>=0)return false;
+function why(p){   // '' = se puede mostrar; si no, el motivo
+  if(!p.enabled)return 'apagada en el panel';
+  if(PANT&&p.screens&&p.screens.length&&p.screens.indexOf(PANT)<0)return 'es de otra pantalla ('+p.screens.join(',')+')';
+  if(estado.agotadas&&estado.agotadas.indexOf(p.id)>=0)return 'marcada agotada';
   var n=ahora(),hm=n.hm,k=n.k,f=p.sched.from,t=p.sched.to,ok;
   if(f<=t){ok=(hm>=f&&hm<=t)}
   else{                                   // franja que cruza la medianoche (ej. 22:00 a 02:00)
     ok=(hm>=f||hm<=t);
     if(ok&&hm<=t)k=DAYS[(DAYS.indexOf(k)+6)%7];   // después de medianoche cuenta el día en que empezó
   }
-  if(!ok)return false;
-  return !(p.sched.days&&!p.sched.days[k]);
+  if(!ok)return 'fuera de horario ('+f+' a '+t+')';
+  if(p.sched.days&&!p.sched.days[k])return 'hoy no toca ('+k+')';
+  return '';
 }
+function nowOk(p){return why(p)===''}
 function nextIdx(){
   var n=D.promos.length;
   for(var i=1;i<=n;i++){var j=(cur+i)%n;if(nowOk(D.promos[j]))return j}
@@ -185,6 +188,18 @@ function vigilar(){
   if(!cp||!nowOk(cp)){tick()}
 }
 refresh();setInterval(refresh,30000);setInterval(vigilar,10000);
+
+// ?debug=1 -> panel de diagnóstico en pantalla: qué versión corre, qué hora cree que es y por qué se muestra o no cada pieza
+if(Q.get('debug')){
+  var dbg=document.createElement('pre');
+  dbg.style.cssText='position:absolute;left:0;top:0;width:540px;margin:0;padding:8px;box-sizing:border-box;z-index:99999;background:rgba(0,0,0,.82);color:#7CFC8A;font:13px/1.35 monospace;white-space:pre-wrap;pointer-events:none';
+  rot.appendChild(dbg);
+  setInterval(function(){
+    var n=ahora(),l=['reproductor '+VERSION+' | pantalla '+(PANT||'todas')+' | hora AR '+n.k+' '+n.hm,'piezas cargadas: '+(D?D.promos.length:'ninguna todavía')+' | publicado '+(D&&D.at?new Date(D.at).toLocaleString('es-AR',{timeZone:TZ,hour12:false,day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'?')+' | agotadas: '+((estado.agotadas||[]).join(',')||'-'),'ahora en pantalla: '+(curId||'(nada)'),''];
+    if(D)D.promos.forEach(function(p){var w=why(p);l.push((w?'NO  ':'SI  ')+p.name+(w?' -> '+w:''))});
+    dbg.textContent=l.join('\n');
+  },1000);
+}
 
 // pantalla completa con OK / clic (el navegador lo exige tras una acción)
 var hint=document.getElementById('hint');

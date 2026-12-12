@@ -1331,7 +1331,7 @@ class Component extends DCLogic {
       ['L', 'M', 'X', 'J', 'V', 'S', 'D'].forEach((d) => { days[d] = p.days && p.days[d] ? 1 : 0; });
       return { id: p.id, name: p.name, group: p.group, secs: p.secs, enabled: !!p.on, sched: { from: p.from, to: p.to, days: days }, screens: (p.screens || []).slice(), els: els };
     });
-    return { EASE: this.EASE, LOOP: this.LOOP, OUTK: this.OUTK, CLIP: this.CLIP, FONTS: this.FONTS, promos: promos };
+    return { at: new Date().toISOString(), EASE: this.EASE, LOOP: this.LOOP, OUTK: this.OUTK, CLIP: this.CLIP, FONTS: this.FONTS, promos: promos };
   }
 
   estadoJSON() {
