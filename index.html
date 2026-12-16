@@ -63,8 +63,15 @@ function fit(){
 addEventListener('resize',fit);fit();
 
 function ff(id){var f=D.FONTS.find(function(x){return x.id===id})||D.FONTS[3];return f}
-function build(p){
+function limpiar(){   // suelta de verdad videos e imagenes de la pieza anterior (en un stick con poca RAM no alcanza con sacarlos de la pagina)
+  try{
+    var vs=stage.querySelectorAll('video');for(var i=0;i<vs.length;i++){vs[i].pause();vs[i].removeAttribute('src');vs[i].load()}
+    var im=stage.querySelectorAll('img');for(var j=0;j<im.length;j++){im[j].removeAttribute('src')}
+  }catch(e){}
   stage.innerHTML='';
+}
+function build(p){
+  limpiar();
   var secs=p.secs;
   p.els.filter(function(e){return !e.hidden}).forEach(function(e){
     if(e.kind==='image' && !e.src && (/^rgba/.test(e.fill||'') || ((e.fill||'')==='#000000' && e.radius>0))) return; // marcador de foto o de logo sin cargar
@@ -137,8 +144,12 @@ function crossVars(e){
   var L=e.align==='right'?(e.w-W):(e.align==='center'?(e.w-W)/2:0);
   return {p0:Math.round(540-(e.x+L)+20),p1:Math.round(-(e.x+L+W)-20)};
 }
-function preload(x){x.promos.forEach(function(p){p.els.forEach(function(e){if(e.src){var i=new Image();i.src=e.src}})})}
-var VERSION='v25';
+function preload(x){x.promos.forEach(function(p){if(PANT&&p.screens&&p.screens.length&&p.screens.indexOf(PANT)<0)return;p.els.forEach(function(e){if(e.src){var i=new Image();i.src=e.src}})})}
+var VERSION='v26';
+// Recarga sola cada tanto para liberar la memoria que el navegador del stick va acumulando (por defecto cada 30 min; &reload=N cambia los minutos, &reload=0 la apaga)
+var RELOAD_MIN=Q.get('reload')!==null&&Q.get('reload')!==''?Number(Q.get('reload')):30, T0=Date.now();
+function memAlta(){try{var m=performance.memory;return !!m&&m.usedJSHeapSize>120*1048576}catch(e){return false}}
+function debeRecargar(){return (RELOAD_MIN>0&&Date.now()-T0>RELOAD_MIN*60000)||memAlta()}
 var DAYS=['D','L','M','X','J','V','S'];
 function ahora(){
   var d=new Date(Date.now()+UTCOFF*3600000);   // se calcula sobre el reloj UTC del stick, sin depender de su zona horaria
@@ -165,8 +176,9 @@ function nextIdx(){
   return -1;
 }
 function tick(){
+  if(debeRecargar()){location.reload();return}   // justo al terminar una pieza, antes de armar la siguiente
   var j=nextIdx();
-  if(j<0){stage.innerHTML='';curId=null;clearTimeout(timer);timer=setTimeout(tick,5000);return}
+  if(j<0){limpiar();curId=null;clearTimeout(timer);timer=setTimeout(tick,5000);return}
   cur=j;var p=D.promos[j];curId=p.id;build(p);
   clearTimeout(timer);timer=setTimeout(tick,(p.secs+0.4)*1000);
 }
@@ -191,7 +203,7 @@ if(Q.get('debug')){
   dbg.style.cssText='position:absolute;left:0;top:0;width:540px;margin:0;padding:8px;box-sizing:border-box;z-index:99999;background:rgba(0,0,0,.82);color:#7CFC8A;font:13px/1.35 monospace;white-space:pre-wrap;pointer-events:none';
   rot.appendChild(dbg);
   setInterval(function(){
-    var n=ahora(),l=['reproductor '+VERSION+' | pantalla '+(PANT||'todas')+' | hora AR '+n.k+' '+n.hm,'piezas cargadas: '+(D?D.promos.length:'ninguna todavía')+' | publicado '+(D&&D.at?(function(){var q=new Date(new Date(D.at).getTime()+UTCOFF*3600000);return ('0'+q.getUTCDate()).slice(-2)+'/'+('0'+(q.getUTCMonth()+1)).slice(-2)+' '+('0'+q.getUTCHours()).slice(-2)+':'+('0'+q.getUTCMinutes()).slice(-2)})():'?')+' | agotadas: '+((estado.agotadas||[]).join(',')||'-'),'ahora en pantalla: '+(curId||'(nada)'),''];
+    var n=ahora(),l=['reproductor '+VERSION+' | pantalla '+(PANT||'todas')+' | hora AR '+n.k+' '+n.hm+' | recarga: '+(RELOAD_MIN>0?'cada '+RELOAD_MIN+' min (faltan '+Math.max(0,Math.round(RELOAD_MIN-(Date.now()-T0)/60000))+')':'apagada'),'piezas cargadas: '+(D?D.promos.length:'ninguna todavía')+' | publicado '+(D&&D.at?(function(){var q=new Date(new Date(D.at).getTime()+UTCOFF*3600000);return ('0'+q.getUTCDate()).slice(-2)+'/'+('0'+(q.getUTCMonth()+1)).slice(-2)+' '+('0'+q.getUTCHours()).slice(-2)+':'+('0'+q.getUTCMinutes()).slice(-2)})():'?')+' | agotadas: '+((estado.agotadas||[]).join(',')||'-'),'ahora en pantalla: '+(curId||'(nada)'),''];
     if(D)D.promos.forEach(function(p){var w=why(p);l.push((w?'NO  ':'SI  ')+p.name+(w?' -> '+w:''))});
     dbg.textContent=l.join('\n');
   },1000);
