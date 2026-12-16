@@ -145,7 +145,7 @@ function crossVars(e){
   return {p0:Math.round(540-(e.x+L)+20),p1:Math.round(-(e.x+L+W)-20)};
 }
 function preload(x){x.promos.forEach(function(p){if(PANT&&p.screens&&p.screens.length&&p.screens.indexOf(PANT)<0)return;p.els.forEach(function(e){if(e.src){var i=new Image();i.src=e.src}})})}
-var VERSION='v26';
+var VERSION='v27';
 // Recarga sola cada tanto para liberar la memoria que el navegador del stick va acumulando (por defecto cada 30 min; &reload=N cambia los minutos, &reload=0 la apaga)
 var RELOAD_MIN=Q.get('reload')!==null&&Q.get('reload')!==''?Number(Q.get('reload')):30, T0=Date.now();
 function memAlta(){try{var m=performance.memory;return !!m&&m.usedJSHeapSize>120*1048576}catch(e){return false}}

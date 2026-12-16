@@ -223,6 +223,33 @@
     saveDraft: function (d) { ls(function () { localStorage.setItem(DK, JSON.stringify(d)); }); },
     loadDraft: function () { return ls(function () { var s = localStorage.getItem(DK); return s ? JSON.parse(s) : null; }); },
     clearDraft: function () { ls(function () { localStorage.removeItem(DK); }); },
+    // El WebP que genera el navegador trae adentro un perfil de color (chunk ICCP). El navegador de algunos stick lo aplica mal y la foto sale
+    // con colores corridos y escalonados. Se le saca ese chunk (los pixeles no se tocan: ya son sRGB).
+    stripIcc: function (b64) {
+      try {
+        var bin = atob(b64), n = bin.length, u = new Uint8Array(n);
+        for (var i = 0; i < n; i++) u[i] = bin.charCodeAt(i);
+        if (String.fromCharCode(u[0], u[1], u[2], u[3]) !== 'RIFF' || String.fromCharCode(u[8], u[9], u[10], u[11]) !== 'WEBP') return b64;
+        var out = [u.subarray(0, 12)], p = 12, total = 12, had = false;
+        while (p + 8 <= n) {
+          var id = String.fromCharCode(u[p], u[p + 1], u[p + 2], u[p + 3]);
+          var sz = u[p + 4] | (u[p + 5] << 8) | (u[p + 6] << 16) | (u[p + 7] * 16777216);
+          var len = 8 + sz + (sz & 1);
+          if (p + len > n) len = n - p;
+          if (id === 'ICCP') { had = true; p += len; continue; }
+          var ch = u.slice(p, p + len);
+          if (id === 'VP8X') ch[8] = ch[8] & ~0x20;
+          out.push(ch); total += ch.length; p += len;
+        }
+        if (!had) return b64;
+        var r = new Uint8Array(total), q = 0;
+        out.forEach(function (c) { r.set(c, q); q += c.length; });
+        var rs = total - 8; r[4] = rs & 255; r[5] = (rs >> 8) & 255; r[6] = (rs >> 16) & 255; r[7] = (rs >>> 24) & 255;
+        var s = '', CH = 0x8000;
+        for (var k = 0; k < r.length; k += CH) s += String.fromCharCode.apply(null, r.subarray(k, k + CH));
+        return btoa(s);
+      } catch (e) { return b64; }
+    },
     imageToWebp: async function (file, maxSide) {
       var bmp = await createImageBitmap(file);
       var sc = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
@@ -232,6 +259,7 @@
       cx.drawImage(bmp, 0, 0, w, h);
       var url = cv.toDataURL('image/webp', 0.92);
       if (url.length > 6000000) url = cv.toDataURL('image/webp', 0.8);
+      if (url.indexOf('data:image/webp') === 0) url = 'data:image/webp;base64,' + CBStore.stripIcc(url.split(',')[1]);
       if (url.indexOf('data:image/webp') !== 0) url = cv.toDataURL('image/png');
       return { dataUrl: url, b64: url.split(',')[1], ext: url.indexOf('webp') > 0 ? 'webp' : 'png', w: w, h: h };
     },
