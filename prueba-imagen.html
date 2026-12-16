@@ -1,0 +1,38 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prueba de imagen</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden}
+#rot{position:absolute;left:0;top:0;transform-origin:0 0}
+#st{position:relative;width:540px;height:960px;background:#222;overflow:hidden}
+.c{position:absolute;width:268px;height:318px;overflow:hidden;background:#000}
+.c img,.c canvas{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover}
+.t{position:absolute;left:4px;top:4px;z-index:5;background:#000c;color:#fff;font:bold 22px Arial;padding:2px 8px}
+@keyframes f{from{opacity:0}to{opacity:1}}
+</style></head><body>
+<div id="rot"><div id="st"></div></div>
+<script>
+var Q=new URLSearchParams(location.search),ROT=Q.get('rot')||'der',SRC=Q.get('img')||'media/emmy-tv.webp';
+var st=document.getElementById('st'),rot=document.getElementById('rot');
+function fit(){var W=innerWidth,H=innerHeight;
+ if(ROT==='none'){var s=Math.min(W/540,H/960);rot.style.transform='translate('+(W-540*s)/2+'px,'+(H-960*s)/2+'px) scale('+s+')';return}
+ var s2=Math.min(H/540,W/960),w=960*s2,h=540*s2,ox=(W-w)/2,oy=(H-h)/2;
+ rot.style.transform=ROT==='der'?'translate('+ox+'px,'+(oy+h)+'px) rotate(-90deg) scale('+s2+')':'translate('+(ox+w)+'px,'+oy+'px) rotate(90deg) scale('+s2+')'}
+addEventListener('resize',fit);fit();
+function cell(n,x,y){var d=document.createElement('div');d.className='c';d.style.left=x+'px';d.style.top=y+'px';d.innerHTML='<div class="t">'+n+'</div>';st.appendChild(d);return d}
+var im=new Image();im.onload=function(){
+ var X=[2,270],Y=[2,322,642];
+ // 1: imagen normal
+ var a=cell(1,X[0],Y[0]),i1=new Image();i1.src=SRC;a.appendChild(i1);
+ // 2: imagen en su propia capa
+ var b=cell(2,X[1],Y[0]),i2=new Image();i2.src=SRC;i2.style.willChange='transform';b.appendChild(i2);
+ // 3: imagen con fundido (como las piezas)
+ var c=cell(3,X[0],Y[1]),i3=new Image();i3.src=SRC;i3.style.animation='f 1.5s ease-in-out infinite alternate';c.appendChild(i3);
+ // 4: dibujada en un canvas
+ var d=cell(4,X[1],Y[1]),cv=document.createElement('canvas');cv.width=im.naturalWidth;cv.height=im.naturalHeight;cv.getContext('2d').drawImage(im,0,0);d.appendChild(cv);
+ // 5: misma foto convertida a JPG
+ var e=cell(5,X[0],Y[2]),i5=new Image();i5.src=cv.toDataURL('image/jpeg',0.92);e.appendChild(i5);
+ // 6: imagen girada 90 grados (como la pieza Emmy)
+ var f=cell(6,X[1],Y[2]),i6=new Image();i6.src=SRC;i6.style.cssText='width:318px;height:268px;left:0;top:0;transform-origin:0 0;transform:translateX(268px) rotate(90deg);object-fit:cover';f.appendChild(i6);
+};
+im.src=SRC;
+</script></body></html>
