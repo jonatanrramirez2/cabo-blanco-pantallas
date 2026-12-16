@@ -145,7 +145,7 @@ function crossVars(e){
   return {p0:Math.round(540-(e.x+L)+20),p1:Math.round(-(e.x+L+W)-20)};
 }
 function preload(x){x.promos.forEach(function(p){if(PANT&&p.screens&&p.screens.length&&p.screens.indexOf(PANT)<0)return;p.els.forEach(function(e){if(e.src){var i=new Image();i.src=e.src}})})}
-var VERSION='v29';
+var VERSION='v30';
 // Recarga sola cada tanto para liberar la memoria que el navegador del stick va acumulando (por defecto cada 30 min; &reload=N cambia los minutos, &reload=0 la apaga)
 var RELOAD_MIN=Q.get('reload')!==null&&Q.get('reload')!==''?Number(Q.get('reload')):30, T0=Date.now();
 function memAlta(){try{var m=performance.memory;return !!m&&m.usedJSHeapSize>120*1048576}catch(e){return false}}
@@ -215,6 +215,36 @@ setTimeout(function(){hint.style.opacity=1},800);setTimeout(function(){hint.styl
 function full(){var d=document.documentElement;(d.requestFullscreen||d.webkitRequestFullscreen||function(){}).call(d);
   try{navigator.wakeLock&&navigator.wakeLock.request('screen')}catch(e){}}
 addEventListener('click',full);addEventListener('keydown',function(e){if(e.key==='Enter')full()});
-if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(function(){});
+// --- Autolimpieza: si la memoria guardada del navegador queda a medias (fotos o fuentes que no cargan), el reproductor la borra solo y arranca de cero ---
+function limpiarTodo(cb){
+  var p=[];
+  try{if(window.caches)p.push(caches.keys().then(function(k){return Promise.all(k.map(function(x){return caches.delete(x)}))}))}catch(e){}
+  try{if(navigator.serviceWorker)p.push(navigator.serviceWorker.getRegistrations().then(function(r){return Promise.all(r.map(function(x){return x.unregister()}))}))}catch(e){}
+  Promise.all(p).then(cb,cb);
+}
+function curar(){
+  try{localStorage.setItem('cb_heal',String(Date.now()))}catch(e){}
+  limpiarTodo(function(){location.reload()});
+}
+function salud(){   // con internet, el logo y la fuente tienen que cargar; si no, la memoria guardada esta rota
+  try{
+    if(navigator.onLine===false)return;
+    var last=0;try{last=Number(localStorage.getItem('cb_heal')||0)}catch(e){}
+    if(Date.now()-last<600000)return;          // como maximo una limpieza cada 10 minutos
+    var im=new Image();im.onerror=curar;im.src='media/logo.webp';
+    if(document.fonts&&document.fonts.load)document.fonts.load('20px "HighVoltage Rough"').then(function(f){if(!f||!f.length||f[0].status!=='loaded')curar()},curar);
+  }catch(e){}
+}
+setTimeout(salud,20000);setInterval(salud,300000);
+(function(){
+  var nuevo=false;
+  try{nuevo=localStorage.getItem('cb_ver')!==VERSION}catch(e){}
+  if(nuevo){            // version nueva del reproductor: se parte de cero una sola vez
+    try{localStorage.setItem('cb_ver',VERSION)}catch(e){}
+    limpiarTodo(function(){location.reload()});
+    return;
+  }
+  if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(function(){});
+})();
 })();
 </script></body></html>
