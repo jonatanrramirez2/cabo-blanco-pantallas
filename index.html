@@ -9,6 +9,13 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
 #rot{position:absolute;left:0;top:0;transform-origin:0 0}
 #stage{position:absolute;left:0;top:0;width:540px;height:960px;overflow:hidden;background:#000;transform-origin:0 0}
 .cb-anim{will-change:transform,opacity}
+#cargando{position:absolute;left:0;top:0;width:540px;height:960px;background:#000;z-index:50;transition:opacity .6s;visibility:hidden}
+body.fit #cargando{visibility:visible}
+#cargando img{position:absolute;left:80px;top:350px;width:380px;height:auto;animation:cbLogo 2.6s ease-in-out infinite}
+#cargando .pista{position:absolute;left:140px;top:600px;width:260px;height:4px;background:#1a1a1a;border-radius:2px;overflow:hidden}
+#cargando .pista i{position:absolute;left:0;top:0;width:90px;height:4px;background:#0072BB;border-radius:2px;animation:cbBarra 1.5s ease-in-out infinite}
+@keyframes cbLogo{0%,100%{transform:scale(.96) rotate(-1.5deg);opacity:.7}50%{transform:scale(1.04) rotate(1.5deg);opacity:1}}
+@keyframes cbBarra{0%{transform:translateX(-100px)}100%{transform:translateX(270px)}}
 #hint{position:fixed;left:0;right:0;bottom:12px;text-align:center;color:#888;font:14px Arial;opacity:0;transition:opacity .4s}
 @keyframes cbIn{from{transform:translate(var(--ax,0px),var(--ay,0px)) scale(var(--as,1)) rotate(var(--ar,0deg));opacity:var(--ao,0)}to{transform:translate(0px,0px) scale(1) rotate(0deg);opacity:1}}
 @keyframes cbWipe{from{clip-path:inset(0 0 100% 0)}to{clip-path:inset(0 0 0 0)}}
@@ -40,7 +47,7 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
 
 </style><link href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo+Black&family=Bangers&family=Bebas+Neue&family=Inter:wght@400;500;600&family=Lobster&family=Oswald:wght@600;700&family=Pacifico&family=Permanent+Marker&family=Poppins:wght@600;700&family=Rubik:wght@600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
 </head><body>
-<div id="rot"><div id="stage"></div></div>
+<div id="rot"><div id="stage"></div><div id="cargando"><img src="media/logo.webp" alt=""><div class="pista"><i></i></div></div></div>
 <div id="hint">OK / clic: pantalla completa</div>
 <svg width="0" height="0" style="position:absolute"><filter id="cbLuma" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="0 0 0 0 0.92  0 0 0 0 0.94  0 0 0 0 0.93  0.6 0.6 0.6 0 0"/></filter></svg>
 <script>
@@ -60,7 +67,20 @@ function fit(){
    ? 'translate('+ox+'px,'+(oy+h)+'px) rotate(-90deg) scale('+s2+')'
    : 'translate('+(ox+w)+'px,'+oy+'px) rotate(90deg) scale('+s2+')';
 }
-addEventListener('resize',fit);fit();
+// pantalla de carga con el logo: se muestra mientras la pagina baja lo que necesita y se va cuando la primera pieza ya esta lista
+var carga=document.getElementById('cargando'),cargaOculta=false;
+function ocultarCarga(){
+  if(cargaOculta||!carga)return;cargaOculta=true;
+  var t0=Date.now();
+  (function esperar(){
+    var imgs=stage.querySelectorAll('img'),listo=true;
+    for(var i=0;i<imgs.length;i++){if(!imgs[i].complete){listo=false;break}}
+    if(document.fonts&&document.fonts.status==='loading')listo=false;
+    if(listo||Date.now()-t0>5000){carga.style.opacity=0;setTimeout(function(){carga.style.display='none'},700)}
+    else setTimeout(esperar,150);
+  })();
+}
+addEventListener('resize',fit);fit();document.body.className+=' fit';
 
 function ff(id){var f=D.FONTS.find(function(x){return x.id===id})||D.FONTS[3];return f}
 function limpiar(){   // suelta de verdad videos e imagenes de la pieza anterior (en un stick con poca RAM no alcanza con sacarlos de la pagina)
@@ -72,6 +92,7 @@ function limpiar(){   // suelta de verdad videos e imagenes de la pieza anterior
 }
 function build(p){
   limpiar();
+  setTimeout(ocultarCarga,300);   // deja que arranque la carga de fuentes e imagenes de la pieza antes de revisar
   var secs=p.secs;
   p.els.filter(function(e){return !e.hidden}).forEach(function(e){
     if(e.kind==='image' && !e.src && (/^rgba/.test(e.fill||'') || ((e.fill||'')==='#000000' && e.radius>0))) return; // marcador de foto o de logo sin cargar
@@ -145,7 +166,7 @@ function crossVars(e){
   return {p0:Math.round(540-(e.x+L)+20),p1:Math.round(-(e.x+L+W)-20)};
 }
 function preload(x){x.promos.forEach(function(p){if(PANT&&p.screens&&p.screens.length&&p.screens.indexOf(PANT)<0)return;p.els.forEach(function(e){if(e.src){var i=new Image();i.src=e.src}})})}
-var VERSION='v31';
+var VERSION='v32';
 // Recarga sola cada tanto para liberar la memoria que el navegador del stick va acumulando (por defecto cada 30 min; &reload=N cambia los minutos, &reload=0 la apaga)
 var RELOAD_MIN=Q.get('reload')!==null&&Q.get('reload')!==''?Number(Q.get('reload')):30, T0=Date.now();
 function memAlta(){try{var m=performance.memory;return !!m&&m.usedJSHeapSize>120*1048576}catch(e){return false}}
@@ -178,7 +199,7 @@ function nextIdx(){
 function tick(){
   if(debeRecargar()){location.reload();return}   // justo al terminar una pieza, antes de armar la siguiente
   var j=nextIdx();
-  if(j<0){limpiar();curId=null;clearTimeout(timer);timer=setTimeout(tick,5000);return}
+  if(j<0){limpiar();ocultarCarga();curId=null;clearTimeout(timer);timer=setTimeout(tick,5000);return}
   cur=j;var p=D.promos[j];curId=p.id;build(p);
   clearTimeout(timer);timer=setTimeout(tick,(p.secs+0.4)*1000);
 }
